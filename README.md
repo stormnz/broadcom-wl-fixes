@@ -28,6 +28,28 @@ Apple began moving to the BCM43602, which uses a different driver; these fixes
 do not apply to it. Some earlier Macs used Atheros chips instead. To be sure,
 run the [status](STATUS.md) script: it reads the chip and gives a verdict.
 
+## Getting the files
+
+Download release v1 and unpack it in your home folder:
+
+```
+cd ~
+wget -O broadcom-wl-fixes-1.tar.gz https://github.com/stormnz/broadcom-wl-fixes/archive/refs/tags/v1.tar.gz
+tar -xzf broadcom-wl-fixes-1.tar.gz
+cd broadcom-wl-fixes-1
+```
+
+Then check the computer:
+
+```
+bash mactolife-broadcom-wl-fixes-status
+```
+
+Run the scripts from this folder: the install and upgrade use the patches in
+its `patches` folder. With git, `git clone --branch v1
+https://github.com/stormnz/broadcom-wl-fixes.git` gives the same files, in a
+folder named `broadcom-wl-fixes`.
+
 ## Tested
 
 | Chips | Systems |
@@ -44,10 +66,10 @@ shows each command, and asks before each change.
 
 | Document | Script | What it covers |
 | --- | --- | --- |
-| [Status](STATUS.md) | `mactolife-broadcom-wl-fixes-status-1` | Checking a computer, without changing anything |
-| [Install](INSTALL.md) | `mactolife-broadcom-wl-fixes-install-1` | Rebuilding the driver with the patches and installing it |
-| [Upgrade](UPGRADE.md) | `mactolife-broadcom-wl-fixes-upgrade-1` | Rebuilding after a newer driver source or patch set |
-| [Uninstall](UNINSTALL.md) | `mactolife-broadcom-wl-fixes-uninstall-1` | Removing the patched driver and everything else of ours |
+| [Status](STATUS.md) | `mactolife-broadcom-wl-fixes-status` | Checking a computer, without changing anything |
+| [Install](INSTALL.md) | `mactolife-broadcom-wl-fixes-install` | Rebuilding the driver with the patches and installing it |
+| [Upgrade](UPGRADE.md) | `mactolife-broadcom-wl-fixes-upgrade` | Rebuilding after a newer driver source or patch set |
+| [Uninstall](UNINSTALL.md) | `mactolife-broadcom-wl-fixes-uninstall` | Removing the patched driver and everything else of ours |
 
 ## Licence
 

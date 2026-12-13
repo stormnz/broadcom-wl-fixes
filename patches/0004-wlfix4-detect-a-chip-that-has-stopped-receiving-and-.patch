@@ -1,0 +1,221 @@
+Description: wlfix4: detect a chip that has stopped receiving and transmitting, and reset it
+ The chip can stop sending and receiving altogether, and WiFi then stays down
+ until the driver is reloaded or the computer is restarted. Detect a chip that
+ has stopped, and reset it, at most once a minute. Set the module parameter
+ wl_deaf_recover=0 to detect and log only.
+Author: Raine Storm Softworks Limited <broadcom-wl-fixes@storm.nz>
+Forwarded: no
+Last-Update: 2026-12-13
+---
+ src/wl/sys/wl_cfg80211_hybrid.c |   8 ++
+ src/wl/sys/wl_linux.c           | 129 ++++++++++++++++++++++++++++++++
+ 2 files changed, 137 insertions(+)
+
+diff --git a/amd64/src/wl/sys/wl_cfg80211_hybrid.c b/amd64/src/wl/sys/wl_cfg80211_hybrid.c
+index bb00b90..2ded778 100644
+--- a/amd64/src/wl/sys/wl_cfg80211_hybrid.c
++++ b/amd64/src/wl/sys/wl_cfg80211_hybrid.c
+@@ -53,6 +53,10 @@ u32 wl_dbg_level = WL_DBG_ERR | WL_DBG_INFO;
+ u32 wl_dbg_level = WL_DBG_ERR;
+ #endif
+ 
++/* wlfix4: deaf chip detection, in wl_linux.c */
++extern void wl_fix4_scan_mark(void);
++extern void wl_fix4_scan_check(int bss_count);
++
+ static s32 wl_cfg80211_change_iface(struct wiphy *wiphy, struct net_device *ndev,
+            enum nl80211_iftype type,
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 12, 0)
+@@ -590,6 +594,7 @@ wl_cfg80211_scan(struct wiphy *wiphy,
+ 		goto scan_out;
+ 	}
+ 
++	wl_fix4_scan_mark();
+ 	return 0;
+ 
+ scan_out:
+@@ -2619,6 +2624,7 @@ wl_notify_scan_status(struct wl_cfg80211_priv *wl, struct net_device *ndev,
+ 	struct wl_scan_results *bss_list;
+ 	u32 buflen;
+ 	s32 err = 0;
++	int fix4_count = -1;
+ 
+ 	WL_DBG(("\n"));
+ 
+@@ -2662,6 +2668,7 @@ wl_notify_scan_status(struct wl_cfg80211_priv *wl, struct net_device *ndev,
+ 	bss_list->version = dtoh32(bss_list->version);
+ 	bss_list->count = dtoh32(bss_list->count);
+ 
++	fix4_count = (int)bss_list->count;
+ 	err = wl_inform_bss(wl, bss_list);
+ 	kfree(bss_list);
+ 
+@@ -2678,6 +2685,7 @@ scan_done_out:
+ 		wl->scan_request = NULL;
+ 	}
+ 	rtnl_unlock();
++	wl_fix4_scan_check(fix4_count);
+ 	return err;
+ }
+ 
+diff --git a/amd64/src/wl/sys/wl_linux.c b/amd64/src/wl/sys/wl_linux.c
+index c221578..d8e3fe2 100644
+--- a/amd64/src/wl/sys/wl_linux.c
++++ b/amd64/src/wl/sys/wl_linux.c
+@@ -219,6 +219,21 @@ module_param(macaddr, charp, S_IRUGO);
+ static int nompc = 0;
+ module_param(nompc, int, 0);
+ 
++/* wlfix4: recover a chip that has stopped receiving and transmitting.
++ * Set wl_deaf_recover to 0 to detect and log only. */
++int wl_deaf_recover = 1;
++module_param(wl_deaf_recover, int, 0644);
++static wl_info_t *wl_fix4_wl = NULL;
++static u32 wl_fix4_txnobuf, wl_fix4_rxstrt, wl_fix4_txallfrm, wl_fix4_rxcrsglitch;
++static int wl_fix4_marked;
++static int wl_fix4_fresh;
++static int wl_fix4_silent;
++static int wl_fix4_done;
++static unsigned long wl_fix4_last;
++static u8 wl_fix4_buf[2048];
++void wl_fix4_scan_mark(void);
++void wl_fix4_scan_check(int bss_count);
++
+ #ifdef quote_str
+ #undef quote_str
+ #endif 
+@@ -622,6 +637,7 @@ wl_attach(uint16 vendor, uint16 device, ulong regs,
+ 		goto fail;
+ 	}
+ 	wl->pub = wlc_pub(wl->wlc);
++	wl_fix4_wl = wl;
+ 
+ 	wlif->wlcif = wlc_wlcif_get_by_index(wl->wlc, 0);
+ 
+@@ -1014,6 +1030,8 @@ wl_free(wl_info_t *wl)
+ 	osl_t *osh;
+ 
+ 	WL_TRACE(("wl: wl_free\n"));
++	if (wl_fix4_wl == wl)
++		wl_fix4_wl = NULL;
+ 	{
+ 		if (wl->dev && wl->dev->irq)
+ 			free_irq(wl->dev->irq, wl);
+@@ -2171,6 +2189,117 @@ wl_link_down(wl_info_t *wl, char *ifname)
+ 	WL_ERROR(("wl%d: link down (%s)\n", wl->pub->unit, ifname));
+ }
+ 
++/* wlfix4: read the four counters used to tell whether the chip is alive.
++ * The "counters" iovar makes the binary refresh them first. If that fails,
++ * use the copy the binary keeps, which can be some seconds old for all but
++ * txnobuf. Returns 1 if fresh, 0 if not, -1 if nothing could be read. */
++static int
++wl_fix4_read(wl_info_t *wl, u32 *nobuf, u32 *rxstrt, u32 *txall, u32 *glitch)
++{
++	wl_cnt_t *c;
++	int fresh = 0;
++
++	if (wl == NULL || wl->pub == NULL || wl->wlc == NULL)
++		return -1;
++	WL_LOCK(wl);
++	memset(wl_fix4_buf, 0, sizeof(wl_fix4_buf));
++	if (wlc_iovar_op(wl->wlc, "counters", NULL, 0, wl_fix4_buf, sizeof(wl_fix4_buf),
++		IOV_GET, NULL) == 0) {
++		c = (wl_cnt_t *)wl_fix4_buf;
++		fresh = 1;
++	} else {
++		c = wl->pub->_cnt;
++	}
++	if (c == NULL ||
++	    offsetof(wl_cnt_t, rxstrt) + sizeof(c->rxstrt) > c->length ||
++	    offsetof(wl_cnt_t, txallfrm) + sizeof(c->txallfrm) > c->length ||
++	    offsetof(wl_cnt_t, txnobuf) + sizeof(c->txnobuf) > c->length) {
++		WL_UNLOCK(wl);
++		return -1;
++	}
++	*nobuf = c->txnobuf;
++	*rxstrt = c->rxstrt;
++	*txall = c->txallfrm;
++	*glitch = c->rxcrsglitch;
++	WL_UNLOCK(wl);
++	return fresh;
++}
++
++/* wlfix4: called when a scan has been started. Remember the counters. */
++void
++wl_fix4_scan_mark(void)
++{
++	int r;
++
++	r = wl_fix4_read(wl_fix4_wl, &wl_fix4_txnobuf, &wl_fix4_rxstrt,
++		&wl_fix4_txallfrm, &wl_fix4_rxcrsglitch);
++	wl_fix4_fresh = (r == 1);
++	wl_fix4_marked = (r >= 0);
++}
++
++/* wlfix4: called when a scan has completed, with the number of access
++ * points found, or -1 if that is not known. The chip has stopped if either
++ *  A. frames could not be queued for transmit and nothing was received, or
++ *  B. two scans in a row found nothing, and during each the chip sent no
++ *     frame, received none and detected no radio energy at all.
++ * B is seen from the first scans after the chip stops. A follows minutes
++ * later and is kept in case the counters cannot be refreshed.
++ * Reset and initialise the chip, at most once per 60 seconds. */
++void
++wl_fix4_scan_check(int bss_count)
++{
++	wl_info_t *wl = wl_fix4_wl;
++	u32 nobuf, rxstrt, txall, glitch;
++	u32 dnobuf, drx, dtx, dglitch;
++	int r, rule_a, rule_b = 0;
++
++	if (!wl_fix4_marked)
++		return;
++	wl_fix4_marked = 0;
++	r = wl_fix4_read(wl, &nobuf, &rxstrt, &txall, &glitch);
++	if (r < 0)
++		return;
++	dnobuf = nobuf - wl_fix4_txnobuf;
++	drx = rxstrt - wl_fix4_rxstrt;
++	dtx = txall - wl_fix4_txallfrm;
++	dglitch = glitch - wl_fix4_rxcrsglitch;
++
++	rule_a = (dnobuf != 0 && drx == 0);
++	if (r == 1 && wl_fix4_fresh && bss_count == 0 && !wl->pub->associated &&
++	    dtx == 0 && drx == 0 && dglitch == 0) {
++		wl_fix4_silent++;
++		rule_b = (wl_fix4_silent >= 2);
++	} else {
++		wl_fix4_silent = 0;
++	}
++	if (!rule_a && !rule_b)
++		return;
++
++	printk(KERN_WARNING "wlfix4: chip not receiving or transmitting (rule %s: "
++		"txallfrm +%u rxstrt +%u rxcrsglitch +%u txnobuf +%u during scan), "
++		"up %d associated %d\n", rule_b ? "B" : "A", dtx, drx, dglitch, dnobuf,
++		wl->pub->up, wl->pub->associated);
++	if (!wl_deaf_recover) {
++		printk(KERN_WARNING "wlfix4: recovery disabled, nothing done\n");
++		return;
++	}
++	if (!wl->pub->up || wl->pub->associated) {
++		printk(KERN_WARNING "wlfix4: not reset now (down or still associated)\n");
++		return;
++	}
++	if (wl_fix4_done && time_before(jiffies, wl_fix4_last + 60 * HZ)) {
++		printk(KERN_WARNING "wlfix4: not reset now (last reset under 60 s ago)\n");
++		return;
++	}
++	wl_fix4_done = 1;
++	wl_fix4_last = jiffies;
++	wl_fix4_silent = 0;
++	WL_LOCK(wl);
++	wl_init(wl);
++	WL_UNLOCK(wl);
++	printk(KERN_WARNING "wlfix4: chip reset and initialised, up %d\n", wl->pub->up);
++}
++
+ void
+ wl_event(wl_info_t *wl, char *ifname, wlc_event_t *e)
+ {

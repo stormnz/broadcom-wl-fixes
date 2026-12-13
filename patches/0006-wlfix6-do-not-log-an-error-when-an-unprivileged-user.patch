@@ -1,0 +1,30 @@
+Description: wlfix6: do not log an error when an unprivileged user reads the transmit power
+ Reading the transmit power as an ordinary user (for example with iw dev) logs
+ two errors. Refuse quietly instead; the transmit power is left out of the
+ reply.
+Author: Raine Storm Softworks Limited <broadcom-wl-fixes@storm.nz>
+Forwarded: no
+Last-Update: 2026-12-13
+---
+ src/wl/sys/wl_cfg80211_hybrid.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/amd64/src/wl/sys/wl_cfg80211_hybrid.c b/amd64/src/wl/sys/wl_cfg80211_hybrid.c
+index a67e76b..d2e8247 100644
+--- a/amd64/src/wl/sys/wl_cfg80211_hybrid.c
++++ b/amd64/src/wl/sys/wl_cfg80211_hybrid.c
+@@ -1222,6 +1222,14 @@ static s32 wl_cfg80211_get_tx_power(struct wiphy *wiphy, s32 *dbm)
+ 	u8 result;
+ 	s32 err = 0;
+ 
++	/* wlfix6: nl80211 lets any user read the transmit power (iw dev), but
++	 * the binary refuses ioctls from callers without CAP_NET_ADMIN, and the
++	 * refusal was logged as an error twice. Refuse quietly instead; nl80211
++	 * then leaves the transmit power out of its reply.
++	 */
++	if (!capable(CAP_NET_ADMIN))
++		return -EPERM;
++
+ 	err = wl_dev_intvar_get(ndev, "qtxpower", &txpwrdbm);
+ 	if (err) {
+ 		WL_ERR(("error (%d)\n", err));

@@ -1,0 +1,50 @@
+Description: wlfix1: tell the binary to disassociate after link down and on disconnect
+ After the link drops, or after a disconnect, the driver goes on joining and
+ roaming by itself, out of step with NetworkManager. Tell it to disassociate.
+Author: Raine Storm Softworks Limited <broadcom-wl-fixes@storm.nz>
+Forwarded: no
+Last-Update: 2026-12-13
+---
+ src/wl/sys/wl_cfg80211_hybrid.c | 22 ++++++++++++++++++++--
+ 1 file changed, 20 insertions(+), 2 deletions(-)
+
+diff --git a/amd64/src/wl/sys/wl_cfg80211_hybrid.c b/amd64/src/wl/sys/wl_cfg80211_hybrid.c
+index 26e10b1..c3709a9 100644
+--- a/amd64/src/wl/sys/wl_cfg80211_hybrid.c
++++ b/amd64/src/wl/sys/wl_cfg80211_hybrid.c
+@@ -1111,7 +1111,14 @@ wl_cfg80211_disconnect(struct wiphy *wiphy, struct net_device *dev, u16 reason_c
+ 			return err;
+ 		}
+ 	} else {
+-	    return -EIO;
++		/* wlfix1: cfg80211 is not connected, but the binary may still be
++		 * joining or roaming on its own. Tell it to stop.
++		 */
++		memset(&scbval, 0, sizeof(scbval));
++		scbval.val = htod32(reason_code);
++		err = wl_dev_ioctl(dev, WLC_DISASSOC, &scbval, sizeof(scbval));
++		clear_bit(WL_STATUS_CONNECTING, &wl->status);
++		return 0;
+ 	}
+ 
+ 	return err;
+@@ -2161,7 +2168,18 @@ wl_notify_connect_status(struct wl_cfg80211_priv *wl, struct net_device *ndev,
+ #else
+ 			cfg80211_disconnected(ndev, 0, NULL, 0, false, GFP_KERNEL);
+ #endif
+-			clear_bit(WL_STATUS_CONNECTED, &wl->status);
++			if (test_and_clear_bit(WL_STATUS_CONNECTED, &wl->status)) {
++				/* wlfix1: the binary stays associated and keeps roaming
++				 * on its own after link down unless it is told to
++				 * disassociate.
++				 */
++				scb_val_t scbval;
++
++				memset(&scbval, 0, sizeof(scbval));
++				memcpy(&scbval.ea, &wl->bssid, ETHER_ADDR_LEN);
++				scbval.val = htod32(DOT11_RC_DISASSOC_LEAVING);
++				wl_dev_ioctl(ndev, WLC_DISASSOC, &scbval, sizeof(scbval));
++			}
+ 			wl_link_down(wl);
+ 			wl_init_prof(wl->profile);
+ 		}

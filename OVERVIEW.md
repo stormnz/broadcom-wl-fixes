@@ -13,16 +13,16 @@ check does not match, stop there.
 
 | Document | Script | What it covers |
 | --- | --- | --- |
-| [Status](STATUS.md) | `mactolife-broadcom-wl-fixes-status-1` | Checking a computer, without changing anything: would the patched driver help it, and what state is it in |
-| [Install](INSTALL.md) | `mactolife-broadcom-wl-fixes-install-1` | Rebuilding the driver with the patches and installing it |
-| [Upgrade](UPGRADE.md) | `mactolife-broadcom-wl-fixes-upgrade-1` | Rebuilding after the distribution publishes a newer driver source, or mactolife a new patch set |
-| [Uninstall](UNINSTALL.md) | `mactolife-broadcom-wl-fixes-uninstall-1` | Removing the patched driver, or going back to the distribution's driver, and everything else of ours |
+| [Status](STATUS.md) | `mactolife-broadcom-wl-fixes-status` | Checking a computer, without changing anything: would the patched driver help it, and what state is it in |
+| [Install](INSTALL.md) | `mactolife-broadcom-wl-fixes-install` | Rebuilding the driver with the patches and installing it |
+| [Upgrade](UPGRADE.md) | `mactolife-broadcom-wl-fixes-upgrade` | Rebuilding after the distribution publishes a newer driver source, or mactolife a new patch set |
+| [Uninstall](UNINSTALL.md) | `mactolife-broadcom-wl-fixes-uninstall` | Removing the patched driver, or going back to the distribution's driver, and everything else of ours |
 
 ## What the install changes on your computer
 
 | What | Where | Removed by the uninstall |
 | --- | --- | --- |
-| A source line for the driver's source package | `/etc/apt/sources.list.d/mactolife-broadcom-wl-fixes.sources` | Yes |
+| A source line for the driver's source package, only if your apt sources do not already include it | `/etc/apt/sources.list.d/mactolife-broadcom-wl-fixes.sources` | Yes |
 | Build packages (compiler, packaging tools, kernel headers) | installed with apt | You choose (uninstall step U7) |
 | The rebuilt driver, version `…+mactolife1` | `broadcom-sta-dkms`, held (`dpkg --set-selections`) | Yes: removed, or replaced by the distribution's driver |
 | A NetworkManager setting (optional, install step 6) | `/etc/NetworkManager/conf.d/90-mactolife-broadcom-wl-fixes.conf` | Yes |

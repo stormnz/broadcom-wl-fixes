@@ -1,0 +1,51 @@
+Description: wlfix3: find the BSS after a roam and report the new association's IEs
+ After a roam, the driver cannot find the new access point on current kernels,
+ and reports the previous association's details. Find the access point after
+ a roam and report the new association's details.
+Author: Raine Storm Softworks Limited <broadcom-wl-fixes@storm.nz>
+Forwarded: no
+Last-Update: 2026-12-13
+---
+ src/wl/sys/wl_cfg80211_hybrid.c | 21 ++++++++++++++++++++-
+ 1 file changed, 20 insertions(+), 1 deletion(-)
+
+diff --git a/amd64/src/wl/sys/wl_cfg80211_hybrid.c b/amd64/src/wl/sys/wl_cfg80211_hybrid.c
+index 31e3abc..bb00b90 100644
+--- a/amd64/src/wl/sys/wl_cfg80211_hybrid.c
++++ b/amd64/src/wl/sys/wl_cfg80211_hybrid.c
+@@ -2421,8 +2421,18 @@ static s32 wl_update_bss_info(struct wl_cfg80211_priv *wl)
+ 		if (err)
+ 			goto update_bss_info_out;
+ 
++		/* wlfix3: same arguments as the first lookup above. The old
++		 * WLAN_CAPABILITY_ESS pair means "PBSS, privacy off" on kernels
++		 * since 4.1 and never matches an ordinary access point.
++		 */
+ 		bss = cfg80211_get_bss(wl_to_wiphy(wl), NULL, (s8 *)&wl->bssid,
+-		      ssid->SSID, ssid->SSID_len, WLAN_CAPABILITY_ESS, WLAN_CAPABILITY_ESS);
++		      ssid->SSID, ssid->SSID_len,
++#if LINUX_VERSION_CODE < KERNEL_VERSION(4, 1, 0)
++		      WLAN_CAPABILITY_ESS, WLAN_CAPABILITY_ESS
++#else
++		      IEEE80211_BSS_TYPE_ESS, IEEE80211_PRIVACY_ANY
++#endif
++		      );
+ 
+ 		ie = ((u8 *)bi) + bi->ie_offset;
+ 		ie_len = bi->ie_length;
+@@ -2491,6 +2501,15 @@ wl_bss_roaming_done(struct wl_cfg80211_priv *wl, struct net_device *ndev,
+ 	err = wl_get_assoc_ies(wl);
+ 	if (err)
+ 		return err;
++#if LINUX_VERSION_CODE >= KERNEL_VERSION(4, 12, 0)
++	/* wlfix3: roam_info was filled in before wl_get_assoc_ies() refreshed
++	 * these, so it carried the previous association's data.
++	 */
++	roam_info.req_ie = conn_info->req_ie;
++	roam_info.req_ie_len = conn_info->req_ie_len;
++	roam_info.resp_ie = conn_info->resp_ie;
++	roam_info.resp_ie_len = conn_info->resp_ie_len;
++#endif
+ 
+ 	memcpy(wl->profile->bssid, &e->addr, ETHER_ADDR_LEN);
+ 	memcpy(&wl->bssid, &e->addr, ETHER_ADDR_LEN);

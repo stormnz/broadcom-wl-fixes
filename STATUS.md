@@ -2,7 +2,7 @@
 
 [← Overview](OVERVIEW.md)
 
-These checks change nothing. The script `mactolife-broadcom-wl-fixes-status-1`
+These checks change nothing. The script `mactolife-broadcom-wl-fixes-status`
 runs the same checks and prints the same lines; this document shows how to make
 each check by hand. Run them as yourself, not with `sudo`.
 

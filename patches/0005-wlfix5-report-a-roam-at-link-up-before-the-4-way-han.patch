@@ -1,0 +1,80 @@
+Description: wlfix5: report a roam at link up, before the 4-way handshake
+ When the driver roams by itself, wpa_supplicant can be told of the roam after
+ the new access point's handshake, and disconnects 10 seconds later. Report
+ the roam at link up, before the handshake.
+Author: Raine Storm Softworks Limited <broadcom-wl-fixes@storm.nz>
+Forwarded: no
+Last-Update: 2026-12-13
+---
+ src/wl/sys/wl_cfg80211_hybrid.c | 37 ++++++++++++++++++++++++++++++++-
+ 1 file changed, 36 insertions(+), 1 deletion(-)
+
+diff --git a/amd64/src/wl/sys/wl_cfg80211_hybrid.c b/amd64/src/wl/sys/wl_cfg80211_hybrid.c
+index 2ded778..a67e76b 100644
+--- a/amd64/src/wl/sys/wl_cfg80211_hybrid.c
++++ b/amd64/src/wl/sys/wl_cfg80211_hybrid.c
+@@ -57,6 +57,17 @@ u32 wl_dbg_level = WL_DBG_ERR;
+ extern void wl_fix4_scan_mark(void);
+ extern void wl_fix4_scan_check(int bss_count);
+ 
++/* wlfix5: the binary sends its roam event (WLC_E_ROAM) only after the new
++ * access point has started the 4-way handshake. If wpa_supplicant receives
++ * the handshake before the roam is reported, it completes it, is then told
++ * it has roamed, waits for a handshake that has already happened, and
++ * disconnects after 10 seconds. The link-up event comes before the
++ * handshake, so a roam is reported there, and the later roam event for the
++ * same access point is ignored. */
++static u8 wl_fix5_bssid[ETHER_ADDR_LEN];
++static int wl_fix5_pending;
++static unsigned long wl_fix5_when;
++
+ static s32 wl_cfg80211_change_iface(struct wiphy *wiphy, struct net_device *ndev,
+            enum nl80211_iftype type,
+ #if LINUX_VERSION_CODE < KERNEL_VERSION(4, 12, 0)
+@@ -2161,7 +2172,22 @@ wl_notify_connect_status(struct wl_cfg80211_priv *wl, struct net_device *ndev,
+ 	WL_DBG(("\n"));
+ 
+ 	if (!wl_is_ibssmode(wl)) {
+-		if (event == WLC_E_LINK && (flags & WLC_EVENT_MSG_LINK)) {
++		if (event == WLC_E_LINK && (flags & WLC_EVENT_MSG_LINK) &&
++		    test_bit(WL_STATUS_CONNECTED, &wl->status) &&
++		    !test_bit(WL_STATUS_CONNECTING, &wl->status)) {
++			/* wlfix5: link up while connected and not asked to
++			 * connect: the binary has roamed by itself. */
++			wl_link_up(wl);
++			err = wl_bss_roaming_done(wl, ndev, e, data);
++			if (!err) {
++				memcpy(wl_fix5_bssid, &e->addr, ETHER_ADDR_LEN);
++				wl_fix5_pending = 1;
++				wl_fix5_when = jiffies;
++			}
++			wl->profile->active = true;
++		}
++		else if (event == WLC_E_LINK && (flags & WLC_EVENT_MSG_LINK)) {
++			wl_fix5_pending = 0;
+ 			wl_link_up(wl);
+ 			wl_bss_connect_done(wl, ndev, e, data, true);
+ 			wl->profile->active = true;
+@@ -2185,6 +2211,7 @@ wl_notify_connect_status(struct wl_cfg80211_priv *wl, struct net_device *ndev,
+ 				scbval.val = htod32(DOT11_RC_DISASSOC_LEAVING);
+ 				wl_dev_ioctl(ndev, WLC_DISASSOC, &scbval, sizeof(scbval));
+ 			}
++			wl_fix5_pending = 0;
+ 			wl_link_down(wl);
+ 			wl_init_prof(wl->profile);
+ 		}
+@@ -2257,6 +2284,14 @@ wl_notify_roaming_status(struct wl_cfg80211_priv *wl, struct net_device *ndev,
+ 	WL_DBG(("\n"));
+ 
+ 	if (status == WLC_E_STATUS_SUCCESS) {
++		if (wl_fix5_pending &&
++		    !memcmp(wl_fix5_bssid, &e->addr, ETHER_ADDR_LEN) &&
++		    time_before(jiffies, wl_fix5_when + 5 * HZ)) {
++			/* wlfix5: already reported at link up. */
++			wl_fix5_pending = 0;
++			return 0;
++		}
++		wl_fix5_pending = 0;
+ 		err = wl_bss_roaming_done(wl, ndev, e, data);
+ 		wl->profile->active = true;
+ 	}

@@ -1,0 +1,56 @@
+Description: wlfix2: report every failed join, against the AP that was asked for
+ When an access point refuses a connection, the failure is not reported, so
+ wpa_supplicant waits out its own timeout. A failure can also be reported
+ against the previous access point. Report every failed join, against the
+ access point that was asked for.
+Author: Raine Storm Softworks Limited <broadcom-wl-fixes@storm.nz>
+Forwarded: no
+Last-Update: 2026-12-13
+---
+ src/wl/sys/wl_cfg80211_hybrid.c | 26 ++++++++++++++++++++++----
+ 1 file changed, 22 insertions(+), 4 deletions(-)
+
+diff --git a/amd64/src/wl/sys/wl_cfg80211_hybrid.c b/amd64/src/wl/sys/wl_cfg80211_hybrid.c
+index c3709a9..31e3abc 100644
+--- a/amd64/src/wl/sys/wl_cfg80211_hybrid.c
++++ b/amd64/src/wl/sys/wl_cfg80211_hybrid.c
+@@ -2183,7 +2183,12 @@ wl_notify_connect_status(struct wl_cfg80211_priv *wl, struct net_device *ndev,
+ 			wl_link_down(wl);
+ 			wl_init_prof(wl->profile);
+ 		}
+-		else if (event == WLC_E_SET_SSID && status == WLC_E_STATUS_NO_NETWORKS) {
++		else if (event == WLC_E_SET_SSID && status != WLC_E_STATUS_SUCCESS &&
++		         status != WLC_E_STATUS_ABORT) {
++			/* wlfix2: any failed join is a failed connect, not only
++			 * "no networks". Without this a refusal by the AP is never
++			 * reported and wpa_supplicant waits out its own timeout.
++			 */
+ 			wl_bss_connect_done(wl, ndev, e, data, false);
+ 		}
+ 		else {
+@@ -2544,9 +2549,22 @@ wl_bss_connect_done(struct wl_cfg80211_priv *wl, struct net_device *ndev,
+ 
+ 		WL_DBG(("Reporting BSS network join result \"%s\"\n",
+ 			wl->profile->ssid.SSID));
+-		cfg80211_connect_result(ndev, (u8 *)&wl->bssid,	conn_info->req_ie,
+-		    conn_info->req_ie_len, conn_info->resp_ie, conn_info->resp_ie_len,
+-		    completed ? WLAN_STATUS_SUCCESS : WLAN_STATUS_AUTH_TIMEOUT,	GFP_KERNEL);
++		if (completed) {
++			cfg80211_connect_result(ndev, (u8 *)&wl->bssid,	conn_info->req_ie,
++			    conn_info->req_ie_len, conn_info->resp_ie, conn_info->resp_ie_len,
++			    WLAN_STATUS_SUCCESS, GFP_KERNEL);
++		} else {
++			/* wlfix2: report the failure against the AP that was asked
++			 * for, not the previously connected one (wl->bssid). If no
++			 * AP was named, pass none and let the caller use its own.
++			 */
++			u8 *fail_bssid = is_zero_ether_addr(wl->profile->bssid) ?
++			    NULL : wl->profile->bssid;
++
++			cfg80211_connect_result(ndev, fail_bssid, conn_info->req_ie,
++			    conn_info->req_ie_len, conn_info->resp_ie, conn_info->resp_ie_len,
++			    WLAN_STATUS_AUTH_TIMEOUT, GFP_KERNEL);
++		}
+ 		WL_DBG(("Connection %s\n", completed ? "Succeeded" : "FAILed"));
+ 	}
+ 

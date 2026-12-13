@@ -1,5 +1,5 @@
 #!/bin/bash
-# mactolife-broadcom-wl-fixes-uninstall-1
+# mactolife-broadcom-wl-fixes-uninstall
 #
 # Removes the mactolife patched Broadcom wl driver and everything else the
 # install added, following UNINSTALL.md steps U0 to U7. It shows each

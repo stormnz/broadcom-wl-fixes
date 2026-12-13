@@ -2,7 +2,7 @@
 
 [← Overview](OVERVIEW.md)
 
-The script `mactolife-broadcom-wl-fixes-uninstall-1` follows these steps, showing each
+The script `mactolife-broadcom-wl-fixes-uninstall` follows these steps, showing each
 command and asking before each change; this document shows how to do them by
 hand.
 
@@ -77,12 +77,22 @@ Check: `0`.
 
 ## U4: Remove the source line
 
+The install adds this file only if your apt sources did not already include the
+driver's source. Check whether it is there:
+
+```
+ls /etc/apt/sources.list.d/mactolife-broadcom-wl-fixes.sources
+```
+
+If it is there, remove it:
+
 ```
 sudo rm /etc/apt/sources.list.d/mactolife-broadcom-wl-fixes.sources
 sudo apt update
 ```
 
-Check: `apt update` no longer fetches the driver's `Sources`.
+Check: `apt update` shows no errors. If `ls` reported `No such file or
+directory`, there is nothing to remove: go on to U5.
 
 ## U5: Remove the build folder and logs
 

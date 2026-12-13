@@ -2,7 +2,7 @@
 
 [← Overview](OVERVIEW.md)
 
-The script `mactolife-broadcom-wl-fixes-upgrade-1` follows these steps, showing each
+The script `mactolife-broadcom-wl-fixes-upgrade` follows these steps, showing each
 command and asking before each change; this document shows how to do them by
 hand.
 
@@ -11,18 +11,19 @@ Upgrade when either of these happens:
 - The distribution publishes a newer driver source. [Status](STATUS.md) shows
   it: the Source line is newer than the version the installed driver was built
   from (the status script shows it in red).
-- mactolife publishes a new patch set (`mactolife-wl-patches-N.tar.gz`, built as
-  `+mactolifeN`). New patch sets are published at
-  https://github.com/stormnz/broadcom-wl-fixes; nothing on the computer can
-  tell you about them.
+- mactolife publishes a new patch set, as release vN (built as `+mactolifeN`).
+  Releases are published at https://github.com/stormnz/broadcom-wl-fixes/releases;
+  nothing on the computer can tell you about them. Download and unpack the new
+  release as the [README](README.md#getting-the-files) describes, with N in
+  place of 1, and run the upgrade from its folder.
 
 A new kernel needs nothing: dkms builds the driver for it.
 
-The source line, the NetworkManager setting and the records from the install
-stay in place. In the commands below, use the new patch set's file and folder
-name and its number: `+mactolife1` becomes `+mactolifeN` and the changelog
-line names patch set N. For a new distribution source with the same patch set,
-keep the number.
+Any source line the install added, the NetworkManager setting and the records
+from the install stay in place. In the commands below, use the new release's
+folder (`~/broadcom-wl-fixes-N`) and its number: `+mactolife1` becomes
+`+mactolifeN` and the changelog line names patch set N. For a new
+distribution source with the same patch set, keep the number.
 
 ## Step 1: See what there is to upgrade, and check the system is up to date
 
@@ -62,8 +63,8 @@ Remove the build folder from the last install or upgrade:
 rm -rf ~/mactolife-broadcom-wl-fixes-build
 ```
 
-Then follow [install](INSTALL.md) step 3, with the patch set's file and folder
-name and number as above.
+Then follow [install](INSTALL.md) step 3, with the release's folder and number
+as above.
 
 ## Step 4: Build the package and check the fixes are in it
 

@@ -1,5 +1,5 @@
 #!/bin/bash
-# mactolife-broadcom-wl-fixes-status-1: read-only check of this computer for the
+# mactolife-broadcom-wl-fixes-status: read-only check of this computer for the
 # mactolife broadcom-wl-fixes patched Broadcom wl driver. It changes nothing.
 # Run it as yourself, not with sudo: it reads records in your home folder.
 # https://github.com/stormnz/broadcom-wl-fixes  (STATUS.md has the same checks by hand)

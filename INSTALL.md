@@ -2,7 +2,7 @@
 
 [← Overview](OVERVIEW.md)
 
-The script `mactolife-broadcom-wl-fixes-install-1` follows these steps, showing each
+The script `mactolife-broadcom-wl-fixes-install` follows these steps, showing each
 command and asking before each change; this document shows how to do them by
 hand.
 
@@ -10,14 +10,9 @@ Check the computer with [STATUS.md](STATUS.md) first, and read the [overview](OV
 
 ## Before you start
 
-Download the patch set into your home folder and check it:
-
-```
-cd ~
-echo "22775bd6b069ab5fa5e2e05cd30329aeb078e08e3153f5de231d39d45b39bc58  mactolife-wl-patches-1.tar.gz" | sha256sum -c
-```
-
-Check: `mactolife-wl-patches-1.tar.gz: OK`.
+Download and unpack release v1 as the [README](README.md#getting-the-files)
+describes. The commands below expect it in your home folder, as
+`~/broadcom-wl-fixes-1`; if you put it elsewhere, change that path.
 
 All commands below are run as your own user, from your home folder unless a
 step says otherwise. Commands that need root use `sudo`.
@@ -62,10 +57,19 @@ Check: the date, then either `broadcom-sta-dkms <version> ii` (the
 distribution's driver is installed) or `dpkg-query: no packages found
 matching broadcom-sta-dkms`.
 
-## Step 1: Add the driver's source
+## Step 1: Check for the driver's source, and add it if needed
 
-This adds one file so apt can fetch the driver's source package. Use the same
-mirror (`URIs`) and suites that your system already uses: see
+Check whether apt can already fetch the driver's source package:
+
+```
+apt-cache showsrc broadcom-sta | grep -E '^Version:'
+```
+
+If this shows a version, your apt sources already include it: nothing is
+added, go on to step 2.
+
+If it shows nothing, add one file so apt can fetch the driver's source package.
+Use the same mirror (`URIs`) and suites that your system already uses: see
 `/etc/apt/sources.list` or `/etc/apt/sources.list.d/`.
 
 Debian 13 (for Debian 12 use `bookworm bookworm-updates`; for forky use
@@ -137,13 +141,12 @@ Everything happens in one folder in your home. No `sudo`.
 
 ```
 mkdir ~/mactolife-broadcom-wl-fixes-build && cd ~/mactolife-broadcom-wl-fixes-build
-tar -xzf ~/mactolife-wl-patches-1.tar.gz
-echo "Patches: $(ls mactolife-wl-patches-1/*.patch | wc -l), without Debian paths: $(grep -L 'amd64/src/' mactolife-wl-patches-1/*.patch | wc -l)"
+echo "Patches: $(ls ~/broadcom-wl-fixes-1/patches/*.patch | wc -l), without Debian paths: $(grep -L 'amd64/src/' ~/broadcom-wl-fixes-1/patches/*.patch | wc -l)"
 apt-get source --download-only broadcom-sta
 dpkg-source -x broadcom-sta_*.dsc
 cd broadcom-sta-*/
 ls -d amd64/src/wl/sys
-for p in ../mactolife-wl-patches-1/*.patch; do [ -f "$p" ] || continue; cp "$p" "debian/patches/mactolife-$(basename "$p")"; echo "mactolife-$(basename "$p")" >> debian/patches/series; done
+for p in ~/broadcom-wl-fixes-1/patches/*.patch; do [ -f "$p" ] || continue; cp "$p" "debian/patches/mactolife-$(basename "$p")"; echo "mactolife-$(basename "$p")" >> debian/patches/series; done
 tail -n 8 debian/patches/series
 v=$(dpkg-parsechangelog -S Version); d=$(dpkg-parsechangelog -S Distribution)
 { printf 'broadcom-sta (%s+mactolife1) %s; urgency=medium\n\n  * mactolife broadcom-wl-fixes patch set 1: add wlfix1 to wlfix6.\n    https://github.com/stormnz/broadcom-wl-fixes\n\n -- Raine Storm Softworks Limited <broadcom-wl-fixes@storm.nz>  %s\n\n' "$v" "$d" "$(date -R)"; cat debian/changelog; } > debian/changelog.new && mv debian/changelog.new debian/changelog
