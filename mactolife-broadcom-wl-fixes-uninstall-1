@@ -1,0 +1,300 @@
+#!/bin/bash
+# mactolife-broadcom-wl-fixes-uninstall-1
+#
+# Removes the mactolife patched Broadcom wl driver and everything else the
+# install added, following UNINSTALL.md steps U0 to U7. It shows each
+# step and each command before running it, asks before every change, and stops
+# at the first check that fails, saying what has been changed so far.
+#
+# Run it as yourself, not with sudo; it uses sudo for the commands that need it.
+#
+# https://github.com/stormnz/broadcom-wl-fixes
+
+set -o pipefail
+
+VERSION="1"
+PROJECT="mactolife-broadcom-wl-fixes"
+PKG="broadcom-sta-dkms"
+SOURCES="/etc/apt/sources.list.d/$PROJECT.sources"
+NMCONF="/etc/NetworkManager/conf.d/90-$PROJECT.conf"
+BEFORE="$HOME/$PROJECT-before.txt"
+RECORD="$HOME/$PROJECT-packages.txt"
+BUILD="$HOME/$PROJECT-build"
+BUILDLOG="$HOME/$PROJECT-build.log"
+INSTLOG="$HOME/$PROJECT-install.log"
+STEP="the start"
+CHANGED=()
+LEFT=()
+
+if [ "${1:-}" = "--version" ]; then
+    echo "$PROJECT-uninstall v$VERSION"
+    exit 0
+fi
+
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    B=$(printf '\033[1m'); G=$(printf '\033[1;32m'); RED=$(printf '\033[1;31m'); OFF=$(printf '\033[0m')
+else
+    B=""; G=""; RED=""; OFF=""
+fi
+say()  { printf '%s\n' "$*"; }
+step() { STEP="step $1"; printf '\n%s== Step %s: %s ==%s\n' "$G" "$1" "$2" "$OFF"; }   # bold green
+warn() { printf '%s%s%s\n' "$RED" "$*" "$OFF"; }   # something unexpected: bold red
+cmd()  { printf '%s$ %s%s\n' "$B" "$1" "$OFF"; }   # show a command, in bold
+run()  { cmd "$1"; bash -c "$1"; }
+ok()   { printf 'Check: %s: OK\n' "$1"; }
+
+stop() {
+    printf '\n%sStopped at %s: %s%s\n' "$RED" "$STEP" "$1" "$OFF"
+    if [ "${#CHANGED[@]}" -gt 0 ]; then
+        say "Changed so far:"
+        for c in "${CHANGED[@]}"; do say "  - $c"; done
+    else
+        say "The driver has not been removed."
+    fi
+    exit 1
+}
+
+ask() {   # $1 question. Enter means yes: for the normal steps
+    local a
+    read -r -p "$1 [Y/n] " a < /dev/tty
+    case "$a" in ""|y|Y|yes|YES|Yes) return 0 ;; *) return 1 ;; esac
+}
+ask_no() {   # $1 question. Enter means no
+    local a
+    read -r -p "$1 [y/N] " a < /dev/tty
+    case "$a" in y|Y|yes|YES|Yes) return 0 ;; *) return 1 ;; esac
+}
+
+apt_views_hold() {   # prints "cached fresh": yes or no for each, whether apt sees $PKG held
+    local c f
+    c=no; f=no
+    apt-mark showhold 2>/dev/null | grep -qx "$PKG" && c=yes
+    apt-mark showhold -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= 2>/dev/null | grep -qx "$PKG" && f=yes
+    echo "$c $f"
+}
+
+wait_for_apt_cache() {   # PackageKit rewrites apt's cache just after package changes; wait until that has finished
+    local f=/var/cache/apt/pkgcache.bin i=0
+    say "Waiting for PackageKit to finish updating apt's package cache..."
+    sleep 2
+    while [ -e "$f" ] && [ $(( $(date +%s) - $(stat -c %Y "$f") )) -lt 2 ] && [ "$i" -lt 30 ]; do
+        sleep 1; i=$((i + 1))
+    done
+}
+
+status_of() { dpkg-query -W -f='${db:Status-Abbrev}' "$PKG" 2>/dev/null; }
+installed_version() {
+    dpkg-query -W -f='${db:Status-Abbrev}|${Version}' "$PKG" 2>/dev/null | sed -n 's/^[ih]i *|//p'
+}
+
+# ---------------------------------------------------------------- before any change
+
+if [ "$(id -u)" = 0 ]; then
+    say "Do not run this as root or with sudo. It uses sudo where needed, and the install's records are in your home folder."
+    exit 1
+fi
+if [ ! -t 0 ] || [ ! -r /dev/tty ]; then
+    say "Run this from a terminal: it asks questions."
+    exit 1
+fi
+
+printf '%s== %s ==%s\n' "$G" "$PROJECT-uninstall v$VERSION: remove the mactolife Broadcom wl driver and everything the install added." "$OFF"
+say "Each command is shown, with a prompt to proceed before any change."
+say "System: $(. /etc/os-release; echo "$PRETTY_NAME")"
+
+ver=$(installed_version)
+ours=""
+case "$ver" in *+mactolife*) ours="yes" ;; esac
+present=()
+for f in "$SOURCES" "$NMCONF" "$BUILD" "$BUILDLOG" "$INSTLOG" "$RECORD" "$BEFORE"; do
+    [ -e "$f" ] && present+=("$f")
+done
+if [ -z "$ours" ] && [ "${#present[@]}" = 0 ]; then
+    say ""
+    say "No mactolife driver or files are installed. Nothing to do."
+    exit 0
+fi
+
+# the distribution's own version of the driver, if the enabled sources offer it
+# (installable versions only: madison also lists source entries, marked "Sources")
+distver=$(apt-cache madison "$PKG" 2>/dev/null | awk -F'|' '$3 ~ / Packages *$/ { gsub(/ /, "", $2); print $2 }' | grep -v 'mactolife' | head -n 1)
+
+say ""
+say "Step by step, this script will:"
+if [ -n "$ours" ]; then
+    if [ -n "$distver" ]; then
+        say "  - remove the mactolife driver $ver, or go back to the distribution's driver $distver, as you choose (steps U1 and U2)"
+    else
+        say "  - remove the mactolife driver $ver (steps U1 and U2)"
+    fi
+fi
+[ -e "$NMCONF" ] && say "  - remove $NMCONF (step U3)"
+[ -e "$SOURCES" ] && say "  - remove $SOURCES (step U4)"
+if [ -e "$BUILD" ] || [ -e "$BUILDLOG" ] || [ -e "$INSTLOG" ]; then
+    say "  - remove the build folder and logs in your home folder (step U5)"
+fi
+[ -f "$RECORD" ] && say "  - show the build packages the install added, and remove them if you choose (steps U6 and U7)"
+[ -f "$BEFORE" ] && say "  - remove the install's records in your home folder (step U7)"
+ask "Start?" || stop "cancelled."
+
+# ---------------------------------------------------------------- U0
+
+step U0 "See what is in place, and what was in place before"
+if [ -f "$BEFORE" ]; then
+    run "cat $BEFORE"
+    original=$(sed -n 2p "$BEFORE" | sed -n 's/^\(broadcom-sta-dkms [^ ]*\) [ih]i.*/\1/p')
+else
+    warn "$BEFORE is missing, so what was in place before the install is not known."
+    original="not known"
+fi
+run "dpkg-query -W -f='\${Package} \${Version} \${db:Status-Abbrev}\\n' $PKG"
+run "apt-cache policy $PKG"
+
+# ---------------------------------------------------------------- U1 and U2
+
+if [ -n "$ours" ]; then
+    step U1 "Release the hold"
+    if [ "$(status_of | cut -c1)" = "h" ]; then
+        wait_for_apt_cache
+        run "echo '$PKG install' | sudo dpkg --set-selections" || stop "could not release the hold."
+        CHANGED+=("hold on $PKG released")
+    fi
+    [ "$(status_of | cut -c1)" = "i" ] || stop "dpkg still has $PKG held."
+    [ "$(apt_views_hold)" = "no no" ] || stop "apt still sees $PKG as held (apt's cached and fresh views: $(apt_views_hold))."
+    ok "$PKG not held"
+
+    step U2 "Remove the driver, or go back to the distribution's driver"
+    say "Before the install, you had: ${original:-no Broadcom driver package}"
+    choice="remove"
+    if [ -n "$distver" ]; then
+        say "  1) remove the driver"
+        say "  2) go back to the distribution's driver, $PKG $distver"
+        while :; do
+            read -r -p "Choose 1 or 2: " a < /dev/tty
+            case "$a" in 1) choice="remove"; break ;; 2) choice="revert"; break ;; esac
+        done
+    else
+        say "The distribution's driver is not available from your apt sources, so the driver will be removed."
+        ask "Remove the driver?" || stop "cancelled."
+    fi
+    if [ "$choice" = "remove" ]; then
+        say "apt shows what it will remove and prompts first."
+        run "sudo apt-get purge $PKG" || stop "driver not removed: apt failed or was cancelled."
+        CHANGED+=("$PKG removed")
+        case "$(status_of)" in ii*|hi*) stop "$PKG is still installed." ;; esac
+        ok "$PKG removed"
+        if /usr/sbin/dkms status 2>/dev/null | grep -q '^broadcom-sta/'; then stop "dkms still lists broadcom-sta."; fi
+        ok "dkms no longer lists broadcom-sta"
+    else
+        say "apt shows the driver as DOWNGRADED and dpkg warns that it is downgrading: both expected. apt prompts first."
+        run "sudo apt-get install $PKG=$distver" || stop "distribution's driver not installed: apt failed or was cancelled."
+        CHANGED+=("$PKG $distver (the distribution's) installed in place of $ver")
+        [ "$(installed_version)" = "$distver" ] || stop "$PKG is not at the distribution's version $distver."
+        ok "$PKG $distver installed"
+        if /usr/sbin/modinfo -F parm wl 2>/dev/null | grep -q '^wl_deaf_recover:'; then stop "the installed wl module is still the patched one."; fi
+        ok "the installed wl module is the distribution's"
+    fi
+fi
+
+# ---------------------------------------------------------------- U3
+
+if [ -e "$NMCONF" ]; then
+    step U3 "Remove the NetworkManager setting"
+    run "cat $NMCONF"
+    ask "Remove it?" || stop "cancelled."
+    run "sudo rm $NMCONF" || stop "could not remove $NMCONF."
+    CHANGED+=("$NMCONF removed")
+    if systemctl is-active --quiet NetworkManager 2>/dev/null; then
+        run "sudo nmcli general reload conf" || stop "NetworkManager did not reload its settings."
+        if /usr/sbin/NetworkManager --print-config 2>/dev/null | grep -q '^\[connection-mactolife-broadcom-wl-fixes\]'; then
+            stop "NetworkManager still shows the setting."
+        fi
+        ok "NetworkManager setting gone"
+    fi
+fi
+
+# ---------------------------------------------------------------- U4
+
+if [ -e "$SOURCES" ]; then
+    step U4 "Remove the source line"
+    run "cat $SOURCES"
+    ask "Remove it?" || stop "cancelled."
+    run "sudo rm $SOURCES" || stop "could not remove $SOURCES."
+    CHANGED+=("$SOURCES removed")
+    run "sudo apt update" || stop "apt update failed."
+    ok "source line removed"
+fi
+
+# ---------------------------------------------------------------- U5
+
+if [ -e "$BUILD" ] || [ -e "$BUILDLOG" ] || [ -e "$INSTLOG" ]; then
+    step U5 "Remove the build folder and logs"
+    ask "Remove $BUILD and the two logs?" || stop "cancelled."
+    run "rm -rf $BUILD $BUILDLOG $INSTLOG" || stop "could not remove the build folder and logs."
+    CHANGED+=("build folder and logs removed")
+    [ -e "$BUILD" ] || [ -e "$BUILDLOG" ] || [ -e "$INSTLOG" ] && stop "the build folder or logs are still there."
+    ok "build folder and logs removed"
+fi
+
+# ---------------------------------------------------------------- U6 and U7
+
+if [ -f "$RECORD" ]; then
+    step U6 "The build packages"
+    n=$(wc -l < "$RECORD")
+    say "The install added $n packages. You may no longer need them:"
+    tr '\n' ' ' < "$RECORD" | fold -s -w 100 | sed 's/^/    /'
+    say ""
+    say "What removing them would do (a simulation; nothing is removed):"
+    cmd "sudo apt-get -s purge \$(cat $RECORD)"
+    # shellcheck disable=SC2046
+    sim=$(sudo apt-get -s purge $(cat "$RECORD") 2>&1)
+    printf '%s\n' "$sim" | grep -E '^[0-9]+ upgraded' | sed 's/^/    /'
+    removes=$(printf '%s\n' "$sim" | grep -cE '^(Purg|Remv) ')
+    extra=$(printf '%s\n' "$sim" | sed -n 's/^\(Purg\|Remv\) \([^ ]*\).*/\2/p' | sed 's/:.*//' | grep -vxF -f "$RECORD")
+
+    step U7 "Remove the build packages (optional), then the records"
+    if [ -n "$extra" ]; then
+        warn "Removing them would also remove these packages, which the install did not add:"
+        printf '%s\n' "$extra" | sed 's/^/    /'
+        warn "Nothing is removed. The list stays in $RECORD, so you can remove what you no longer need."
+        LEFT+=("$RECORD (the list of build packages)")
+    elif [ "$removes" = "$n" ] && ask_no "Remove these $n build packages?"; then
+        run "sudo apt-get purge \$(cat $RECORD)" || stop "build packages not removed: apt failed or was cancelled."
+        CHANGED+=("$n build packages removed")
+        # shellcheck disable=SC2046
+        left=$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' $(cat "$RECORD") 2>/dev/null | grep -c '^ii')
+        [ "$left" = 0 ] || stop "$left of the build packages are still installed."
+        ok "build packages removed"
+        run "rm $RECORD" || stop "could not remove $RECORD."
+        CHANGED+=("$RECORD removed")
+    else
+        say "Build packages kept. The list stays in $RECORD."
+        LEFT+=("$RECORD (the list of build packages)")
+    fi
+fi
+if [ -f "$BEFORE" ]; then
+    run "rm $BEFORE" || stop "could not remove $BEFORE."
+    CHANGED+=("$BEFORE removed")
+fi
+
+# ---------------------------------------------------------------- done
+
+say ""
+say "Done. Changed:"
+for c in "${CHANGED[@]}"; do say "  - $c"; done
+if [ "${#LEFT[@]}" -gt 0 ]; then
+    say "Left in place:"
+    for c in "${LEFT[@]}"; do say "  - $c"; done
+fi
+broadcom=0
+for d in /sys/bus/pci/devices/*; do
+    [ "$(cat "$d/vendor" 2>/dev/null)" = "0x14e4" ] || continue
+    case "$(cat "$d/class" 2>/dev/null)" in 0x0280*) broadcom=1 ;; esac
+done
+if [ "$broadcom" = 1 ] && [ -n "$ours" ]; then
+    if ask_no "Restart now to finish the change of driver?"; then
+        run "sudo systemctl reboot"
+    else
+        say "Restart the computer to finish the change of driver."
+    fi
+fi

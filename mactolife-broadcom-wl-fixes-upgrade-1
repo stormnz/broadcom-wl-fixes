@@ -1,0 +1,328 @@
+#!/bin/bash
+# mactolife-broadcom-wl-fixes-upgrade-1
+#
+# Rebuilds the installed mactolife Broadcom wl driver (broadcom-sta-dkms) when
+# the distribution has a newer driver source, or with a newer mactolife patch
+# set (this script carries patch set 1), following UPGRADE.md steps 1 to 4.
+# It shows each step and each command before running it, asks before every
+# step that changes anything, and stops at the first check that fails, saying
+# what has been changed so far.
+#
+# Run it as yourself, not with sudo; it uses sudo for the commands that need it.
+#   mactolife-broadcom-wl-fixes-upgrade-1 [path to mactolife-wl-patches-1.tar.gz]
+# The default patch set path is ~/mactolife-wl-patches-1.tar.gz.
+#
+# https://github.com/stormnz/broadcom-wl-fixes
+
+set -o pipefail
+
+VERSION="1"
+PROJECT="mactolife-broadcom-wl-fixes"
+PATCHSET="1"
+PATCHES_SHA256="22775bd6b069ab5fa5e2e05cd30329aeb078e08e3153f5de231d39d45b39bc58"
+PKG="broadcom-sta-dkms"
+RECORD="$HOME/$PROJECT-packages.txt"
+BUILD="$HOME/$PROJECT-build"
+BUILDLOG="$HOME/$PROJECT-build.log"
+INSTLOG="$HOME/$PROJECT-install.log"
+TARBALL="${1:-$HOME/mactolife-wl-patches-$PATCHSET.tar.gz}"
+STEP="the start"
+CHANGED=()
+
+if [ "${1:-}" = "--version" ]; then
+    echo "$PROJECT-upgrade v$VERSION (patch set $PATCHSET)"
+    exit 0
+fi
+
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
+    B=$(printf '\033[1m'); G=$(printf '\033[1;32m'); RED=$(printf '\033[1;31m'); OFF=$(printf '\033[0m')
+else
+    B=""; G=""; RED=""; OFF=""
+fi
+say()  { printf '%s\n' "$*"; }
+step() { STEP="step $1"; printf '\n%s== Step %s: %s ==%s\n' "$G" "$1" "$2" "$OFF"; }   # bold green
+warn() { printf '%s%s%s\n' "$RED" "$*" "$OFF"; }   # something unexpected: bold red
+cmd()  { printf '%s$ %s%s\n' "$B" "$1" "$OFF"; }   # show a command, in bold
+run()  { cmd "$1"; bash -c "$1"; }
+ok()   { printf 'Check: %s: OK\n' "$1"; }
+
+stop() {
+    printf '\n%sStopped at %s: %s%s\n' "$RED" "$STEP" "$1" "$OFF"
+    if [ "${#CHANGED[@]}" -gt 0 ]; then
+        say "Changed so far:"
+        for c in "${CHANGED[@]}"; do say "  - $c"; done
+    else
+        say "The driver has not been upgraded."
+    fi
+    exit 1
+}
+
+ask() {   # $1 question. Enter means yes: for the normal steps
+    local a
+    read -r -p "$1 [Y/n] " a < /dev/tty
+    case "$a" in ""|y|Y|yes|YES|Yes) return 0 ;; *) return 1 ;; esac
+}
+ask_no() {   # $1 question. Enter means no: for something unexpected
+    local a
+    read -r -p "$1 [y/N] " a < /dev/tty
+    case "$a" in y|Y|yes|YES|Yes) return 0 ;; *) return 1 ;; esac
+}
+
+installed_version() {
+    dpkg-query -W -f='${db:Status-Abbrev}|${Version}' "$PKG" 2>/dev/null | sed -n 's/^[ih]i *|//p'
+}
+status_of() {
+    dpkg-query -W -f='${db:Status-Abbrev}' "$PKG" 2>/dev/null
+}
+
+apt_views_hold() {   # prints "cached fresh": yes or no for each, whether apt sees $PKG held
+    local c f
+    c=no; f=no
+    apt-mark showhold 2>/dev/null | grep -qx "$PKG" && c=yes
+    apt-mark showhold -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= 2>/dev/null | grep -qx "$PKG" && f=yes
+    echo "$c $f"
+}
+
+wait_for_apt_cache() {   # PackageKit rewrites apt's cache just after package changes; wait until that has finished
+    local f=/var/cache/apt/pkgcache.bin i=0
+    say "Waiting for PackageKit to finish updating apt's package cache..."
+    sleep 2
+    while [ -e "$f" ] && [ $(( $(date +%s) - $(stat -c %Y "$f") )) -lt 2 ] && [ "$i" -lt 30 ]; do
+        sleep 1; i=$((i + 1))
+    done
+}
+
+newest_source() {
+    local v newest=""
+    for v in $(apt-cache showsrc broadcom-sta 2>/dev/null | sed -n 's/^Version: //p'); do
+        if [ -z "$newest" ] || dpkg --compare-versions "$v" gt "$newest"; then newest=$v; fi
+    done
+    echo "$newest"
+}
+
+uptodate() {   # $1 the reason, $2 the verdict; nothing has been changed
+    say "$1"
+    say "$2 To reinstall, or to go back to another patch set, uninstall first (UNINSTALL.md), then install."
+    exit 0
+}
+
+# ---------------------------------------------------------------- before any change
+
+if [ "$(id -u)" = 0 ]; then
+    say "Do not run this as root or with sudo. It uses sudo where needed and keeps its records in your home folder."
+    exit 1
+fi
+if [ ! -t 0 ] || [ ! -r /dev/tty ]; then
+    say "Run this from a terminal: it asks questions."
+    exit 1
+fi
+
+printf '%s== %s ==%s\n' "$G" "$PROJECT-upgrade v$VERSION: rebuild the installed Broadcom wl driver with mactolife patch set $PATCHSET." "$OFF"
+say "Each command is shown, with a prompt to proceed before any change."
+
+os=$(. /etc/os-release; echo "$ID:$VERSION_CODENAME")
+release=$(. /etc/os-release; echo "$PRETTY_NAME")
+case "$os" in
+    debian:bookworm|debian:trixie|debian:forky|ubuntu:resolute) ;;
+    *) stop "$release has not been tested. Tested systems include Debian 12, Debian 13, Debian testing and Ubuntu 26.04." ;;
+esac
+say "System: $release"
+
+inst=$(installed_version)
+case "$inst" in
+    *+mactolife*) ;;
+    "") stop "$PKG is not installed. To install, see INSTALL.md." ;;
+    *)  stop "$PKG $inst is not the mactolife driver. To install, see INSTALL.md." ;;
+esac
+base=${inst%+mactolife*}
+instset=${inst##*+mactolife}
+say "Installed: $PKG $inst (source $base, patch set $instset)"
+case "$instset" in
+    ''|*[!0-9]*) stop "patch set number '$instset' not recognised." ;;
+esac
+[ "$instset" -gt "$PATCHSET" ] && uptodate "The installed patch set $instset is newer than this script's patch set $PATCHSET." "Nothing to upgrade."
+
+say ""
+say "Step by step, this script will:"
+say "  - update apt's lists and look for a newer driver source; stop if there is nothing to upgrade, otherwise check the system is up to date (step 1)"
+say "  - install any build packages the new source needs with apt, recorded in $RECORD (step 2)"
+say "  - replace the build folder $BUILD and build the driver again, with logs $BUILDLOG and $INSTLOG (steps 2 to 4)"
+say "  - release the hold, install the rebuilt $PKG over the current one with apt, and hold it again (step 5)"
+say "The source line, the NetworkManager setting and the record of what was in place before stay as they are."
+ask "Start?" || stop "cancelled."
+
+# ---------------------------------------------------------------- step 1
+
+step 1 "See what there is to upgrade, and check the system is up to date"
+run "sudo apt update" || stop "apt update failed."
+src=$(newest_source)
+[ -n "$src" ] || stop "apt cannot find the broadcom-sta source. Check that /etc/apt/sources.list.d/mactolife-broadcom-wl-fixes.sources is still in place."
+say "Distribution's newest source: $src"
+if dpkg --compare-versions "$src" lt "$base"; then
+    warn "The installed driver was built from $base, which is newer than the source apt now offers ($src)."
+    stop "the distribution's source is older than the installed driver's."
+fi
+if [ "$src" = "$base" ] && [ "$instset" = "$PATCHSET" ]; then
+    uptodate "The installed driver is built from the newest source, $src, with patch set $PATCHSET." "Already up to date."
+fi
+newver="$src+mactolife$PATCHSET"
+say "Upgrade: $inst -> $newver"
+pending=$(apt list --upgradable 2>/dev/null | tail -n +2 | grep -v "^$PKG/")
+if [ -n "$pending" ]; then
+    say "$pending"
+    warn "There are pending updates. Run 'sudo apt upgrade', restart if a new kernel was installed, then run this again."
+    ask_no "Continue anyway?" || stop "updates are pending."
+else
+    ok "no updates pending"
+fi
+pdir="mactolife-wl-patches-$PATCHSET"
+say "Patch set: $TARBALL"
+[ -f "$TARBALL" ] || stop "$TARBALL not found. Download $pdir.tar.gz, or give its path as the first argument."
+run "echo '$PATCHES_SHA256  $TARBALL' | sha256sum -c" || stop "the patch set's checksum does not match."
+ok "patch set checksum"
+
+# ---------------------------------------------------------------- step 2
+
+step 2 "Install any build packages the new source needs, and record them"
+say "apt usually has nothing new to install. If it has, it shows the packages and prompts first."
+ask "Continue?" || stop "cancelled."
+CHANGED+=("$BUILDLOG (log, replaced)")
+run "sudo apt-get --no-install-recommends build-dep broadcom-sta 2>&1 | tee $BUILDLOG" || stop "build packages not installed: apt failed or was cancelled."
+before=$(wc -l < "$RECORD" 2>/dev/null || echo 0)
+run "tr -d '\\r' < $BUILDLOG | sed -n 's/^Selecting previously unselected package \\(.*\\)\\.\$/\\1/p' | sed 's/:.*//' >> $RECORD"
+run "sort -u -o $RECORD $RECORD"
+after=$(wc -l < "$RECORD")
+if [ "$after" != "$before" ]; then
+    CHANGED+=("build packages added, recorded in $RECORD")
+fi
+say "Recorded: $after packages ($((after - before)) new)"
+kernel=$(uname -r)
+case "$(dpkg-query -W -f='${db:Status-Abbrev}' "linux-headers-$kernel" 2>/dev/null)" in
+    ii*) ok "headers for the running kernel $kernel" ;;
+    *)   stop "the headers for the running kernel $kernel are not installed." ;;
+esac
+
+# ---------------------------------------------------------------- step 3
+
+step 3 "Get the new source and add the patches"
+if [ -e "$BUILD" ]; then
+    say "$BUILD is from the last install or upgrade."
+    ask "Remove it and start again?" || stop "cancelled."
+    run "rm -rf $BUILD" || stop "could not remove $BUILD."
+fi
+run "mkdir $BUILD" || stop "could not create $BUILD."
+CHANGED+=("$BUILD (build folder, replaced)")
+cmd "cd $BUILD"
+cd "$BUILD" || stop "could not enter $BUILD."
+run "tar -xzf $TARBALL" || stop "could not unpack the patch set."
+np=$(ls "$pdir"/*.patch 2>/dev/null | wc -l)
+nd=$(grep -L 'amd64/src/' "$pdir"/*.patch 2>/dev/null | wc -l)
+say "Patches: $np, without Debian paths: $nd"
+[ "$np" = 6 ] && [ "$nd" = 0 ] || stop "the patch set is not the expected 6 patches with Debian paths."
+ok "6 patches with Debian paths"
+run "apt-get source --download-only broadcom-sta" || stop "could not download the source."
+run "dpkg-source -x broadcom-sta_*.dsc >> $BUILDLOG 2>&1" || { tail -n 20 "$BUILDLOG"; stop "could not unpack the source (the end of $BUILDLOG is shown above)."; }
+say "Output in $BUILDLOG."
+if grep -q 'cannot verify inline signature' "$BUILDLOG"; then
+    say "The .dsc signature could not be checked because the Debian developer keyrings are not installed. This is expected: apt has already verified the files."
+fi
+srcdir=$(ls -d "$BUILD"/broadcom-sta-*/ 2>/dev/null | head -n 1)
+[ -n "$srcdir" ] || stop "the unpacked source folder is missing."
+cmd "cd $srcdir"
+cd "$srcdir" || stop "could not enter $srcdir."
+[ -d amd64/src/wl/sys ] || stop "amd64/src/wl/sys is missing from the source."
+ok "amd64/src/wl/sys present"
+v=$(dpkg-parsechangelog -S Version); d=$(dpkg-parsechangelog -S Distribution)
+[ "$v" = "$src" ] || stop "the downloaded source is $v, not $src."
+ok "source $v"
+run "for p in ../$pdir/*.patch; do cp \"\$p\" \"debian/patches/mactolife-\$(basename \"\$p\")\"; echo \"mactolife-\$(basename \"\$p\")\" >> debian/patches/series; done" || stop "could not add the patches."
+run "tail -n 6 debian/patches/series"
+[ "$(tail -n 6 debian/patches/series | grep -c '^mactolife-')" = 6 ] || stop "the series does not end with the six mactolife patches."
+ok "series ends with the six mactolife patches"
+say "Adding a changelog entry: $newver"
+{ printf 'broadcom-sta (%s) %s; urgency=medium\n\n  * mactolife broadcom-wl-fixes patch set %s: add wlfix1 to wlfix6.\n    https://github.com/stormnz/broadcom-wl-fixes\n\n -- Raine Storm Softworks Limited <broadcom-wl-fixes@storm.nz>  %s\n\n' "$newver" "$d" "$PATCHSET" "$(date -R)"; cat debian/changelog; } > debian/changelog.new && mv debian/changelog.new debian/changelog || stop "could not write the changelog entry."
+[ "$(dpkg-parsechangelog -S Version)" = "$newver" ] || stop "the package version is $(dpkg-parsechangelog -S Version), not $newver."
+ok "version $newver"
+
+# ---------------------------------------------------------------- step 4
+
+step 4 "Build the package and check the fixes are in it"
+run "dpkg-buildpackage -b -us -uc >> $BUILDLOG 2>&1" || { tail -n 20 "$BUILDLOG"; stop "the build failed (the end of $BUILDLOG is shown above)."; }
+say "Output in $BUILDLOG."
+[ "$(grep -c 'applying mactolife-' "$BUILDLOG")" -ge 6 ] || stop "the build did not apply the six mactolife patches."
+ok "the build applied the six mactolife patches"
+deb=$(ls "$BUILD"/broadcom-sta-dkms_*+mactolife"$PATCHSET"_*.deb 2>/dev/null | head -n 1)
+[ -n "$deb" ] || stop "the built broadcom-sta-dkms package is missing."
+ok "built $(basename "$deb")"
+count=$(dpkg-deb --fsys-tarfile "$deb" | tar -xO --wildcards '*/src/wl/sys/wl_linux.c' | grep -c -E 'wlfix|wl_deaf_recover')
+say "Lines of mactolife code in the package: $count"
+[ "$count" = 13 ] || stop "the fixes are not in the built package (expected 13 lines)."
+ok "fixes present"
+
+# ---------------------------------------------------------------- step 5
+
+step 5 "Install the rebuilt driver over the current one, and hold it again"
+say "The hold is released first, as apt will not change a held package. apt shows what it will install,"
+say "and prompts if anything else is needed. dkms then builds the driver for each installed kernel."
+ask "Continue?" || stop "cancelled."
+cd "$HOME" || stop "could not return to $HOME."
+if [ "$(status_of | cut -c1)" = "h" ]; then
+    wait_for_apt_cache
+    run "echo '$PKG install' | sudo dpkg --set-selections" || stop "could not release the hold."
+    CHANGED+=("hold on $PKG released")
+fi
+[ "$(status_of | cut -c1)" = "i" ] || stop "dpkg still has $PKG held."
+[ "$(apt_views_hold)" = "no no" ] || stop "apt still sees $PKG as held (apt's cached and fresh views: $(apt_views_hold))."
+ok "$PKG not held"
+CHANGED+=("$INSTLOG (log, replaced)")
+until run "sudo apt-get install $deb 2>&1 | tee $INSTLOG"; do
+    warn "Driver not installed: apt failed or was cancelled. $PKG $inst is still installed, but not held."
+    if ! ask "Try the install again?"; then
+        stop "driver not upgraded. $PKG $inst is still installed, but not held. To hold it again: echo '$PKG hold' | sudo dpkg --set-selections"
+    fi
+done
+[ "$(installed_version)" = "$newver" ] || stop "$PKG is $(installed_version), not $newver, and is not held. To hold it: echo '$PKG hold' | sudo dpkg --set-selections"
+CHANGED+=("$PKG upgraded from $inst to $newver")
+run "tr -d '\\r' < $INSTLOG | sed -n 's/^Selecting previously unselected package \\(.*\\)\\.\$/\\1/p' | sed 's/:.*//' | grep -v '^$PKG\$' >> $RECORD"
+run "sort -u -o $RECORD $RECORD"
+say "Recorded: $(wc -l < "$RECORD") packages"
+wait_for_apt_cache
+run "echo '$PKG hold' | sudo dpkg --set-selections" || stop "could not hold $PKG."
+CHANGED+=("$PKG held")
+case "$(status_of)" in
+    hi*) ok "$PKG $newver installed and held" ;;
+    *)   stop "$PKG is not installed and held." ;;
+esac
+[ "$(apt_views_hold)" = "yes yes" ] || stop "dpkg has $PKG held, but apt does not see the hold (apt's cached and fresh views: $(apt_views_hold))."
+ok "apt sees the hold"
+if /usr/sbin/dkms status 2>/dev/null | grep '^broadcom-sta/' | grep -F ", $kernel, " | grep -q ': installed'; then
+    ok "dkms has built the driver for $kernel"
+else
+    stop "dkms has not built the driver for the running kernel $kernel."
+fi
+if /usr/sbin/modinfo -F parm wl 2>/dev/null | grep -q '^wl_deaf_recover:'; then
+    ok "the installed wl module is the patched one"
+else
+    stop "the installed wl module is not the patched one."
+fi
+
+# ---------------------------------------------------------------- done
+
+say ""
+say "Done. Changed:"
+for c in "${CHANGED[@]}"; do say "  - $c"; done
+broadcom=0
+for d in /sys/bus/pci/devices/*; do
+    [ "$(cat "$d/vendor" 2>/dev/null)" = "0x14e4" ] || continue
+    case "$(cat "$d/class" 2>/dev/null)" in 0x0280*) broadcom=1 ;; esac
+done
+if [ "$broadcom" = 1 ]; then
+    [ -d /sys/module/wl ] && say "The previous driver stays in use until the computer restarts."
+    if ask_no "Restart now to load the upgraded driver?"; then
+        run "sudo systemctl reboot"
+    else
+        say "Restart the computer to load the upgraded driver."
+    fi
+else
+    say "No Broadcom WiFi device was found, so the driver will not be used on this computer."
+fi

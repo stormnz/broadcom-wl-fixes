@@ -1,0 +1,100 @@
+# mactolife broadcom-wl-fixes: upgrade
+
+[← Overview](OVERVIEW.md)
+
+The script `mactolife-broadcom-wl-fixes-upgrade-1` follows these steps, showing each
+command and asking before each change; this document shows how to do them by
+hand.
+
+Upgrade when either of these happens:
+
+- The distribution publishes a newer driver source. [Status](STATUS.md) shows
+  it: the Source line is newer than the version the installed driver was built
+  from (the status script shows it in red).
+- mactolife publishes a new patch set (`mactolife-wl-patches-N.tar.gz`, built as
+  `+mactolifeN`). New patch sets are published at
+  https://github.com/stormnz/broadcom-wl-fixes; nothing on the computer can
+  tell you about them.
+
+A new kernel needs nothing: dkms builds the driver for it.
+
+The source line, the NetworkManager setting and the records from the install
+stay in place. In the commands below, use the new patch set's file and folder
+name and its number: `+mactolife1` becomes `+mactolifeN` and the changelog
+line names patch set N. For a new distribution source with the same patch set,
+keep the number.
+
+## Step 1: See what there is to upgrade, and check the system is up to date
+
+```
+sudo apt update
+apt-cache showsrc broadcom-sta | grep -E '^Version:'
+dpkg-query -W -f='${Version}\n' broadcom-sta-dkms
+apt list --upgradable 2>/dev/null | tail -n +2
+```
+
+Checks:
+- The installed driver shows `<source version>+mactolifeN`. There is something
+  to upgrade if the newest `Version:` from `showsrc` is newer than the part
+  before `+mactolife`, or if you have a newer patch set. If neither, stop here:
+  nothing has been changed except apt's lists.
+- `apt list --upgradable` lists nothing other than `broadcom-sta-dkms`, if apt
+  lists the held driver. If anything else is listed, run `sudo apt upgrade`,
+  restart if a new kernel was installed, and start again.
+
+## Step 2: Install any build packages the new source needs, and record them
+
+```
+sudo apt-get --no-install-recommends build-dep broadcom-sta 2>&1 | tee ~/mactolife-broadcom-wl-fixes-build.log
+tr -d '\r' < ~/mactolife-broadcom-wl-fixes-build.log | sed -n 's/^Selecting previously unselected package \(.*\)\.$/\1/p' | sed 's/:.*//' >> ~/mactolife-broadcom-wl-fixes-packages.txt
+sort -u -o ~/mactolife-broadcom-wl-fixes-packages.txt ~/mactolife-broadcom-wl-fixes-packages.txt
+wc -l < ~/mactolife-broadcom-wl-fixes-packages.txt
+```
+
+Check: apt usually has nothing new to install. If it has, it shows the packages
+and prompts first, and they are added to the record.
+
+## Step 3: Get the new source and add the patches
+
+Remove the build folder from the last install or upgrade:
+
+```
+rm -rf ~/mactolife-broadcom-wl-fixes-build
+```
+
+Then follow [install](INSTALL.md) step 3, with the patch set's file and folder
+name and number as above.
+
+## Step 4: Build the package and check the fixes are in it
+
+Follow [install](INSTALL.md) step 4.
+
+## Step 5: Install the rebuilt driver over the current one, and hold it again
+
+The hold is released first, as apt will not change a held package. apt shows
+what it will install, and prompts if anything else is needed. dkms then builds
+the driver for each installed kernel. `sleep 5` comes before each change to the
+hold, as in [install](INSTALL.md) step 5.
+
+```
+cd ~/mactolife-broadcom-wl-fixes-build/broadcom-sta-*/
+sleep 5
+echo 'broadcom-sta-dkms install' | sudo dpkg --set-selections
+sudo apt-get install ./../broadcom-sta-dkms_*+mactolife*_*.deb 2>&1 | tee ~/mactolife-broadcom-wl-fixes-install.log
+tr -d '\r' < ~/mactolife-broadcom-wl-fixes-install.log | sed -n 's/^Selecting previously unselected package \(.*\)\.$/\1/p' | sed 's/:.*//' | grep -v '^broadcom-sta-dkms$' >> ~/mactolife-broadcom-wl-fixes-packages.txt
+sort -u -o ~/mactolife-broadcom-wl-fixes-packages.txt ~/mactolife-broadcom-wl-fixes-packages.txt
+sleep 5
+echo 'broadcom-sta-dkms hold' | sudo dpkg --set-selections
+apt-mark showhold
+dpkg-query -W -f='${Package} ${Version} ${db:Status-Abbrev}\n' broadcom-sta-dkms
+sudo dkms status
+/usr/sbin/modinfo wl | grep -E '^(filename|parm: +wl_deaf)'
+cd ~
+```
+
+Checks:
+- apt shows `1 upgraded, 0 newly installed` and unpacks the new version over
+  the old one.
+- The driver shows the new version, `hi`.
+- `apt-mark showhold` lists `broadcom-sta-dkms`.
+- `dkms status` and `modinfo` as in [install](INSTALL.md) step 5.
