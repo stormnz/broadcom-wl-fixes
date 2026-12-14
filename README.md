@@ -30,13 +30,13 @@ run the [status](STATUS.md) script: it reads the chip and gives a verdict.
 
 ## Getting the files
 
-Download release v1 and unpack it in your home folder:
+Download release v1.1 and unpack it in your home folder:
 
 ```
 cd ~
-wget -O broadcom-wl-fixes-1.tar.gz https://github.com/stormnz/broadcom-wl-fixes/archive/refs/tags/v1.tar.gz
-tar -xzf broadcom-wl-fixes-1.tar.gz
-cd broadcom-wl-fixes-1
+wget -O broadcom-wl-fixes-1.1.tar.gz https://github.com/stormnz/broadcom-wl-fixes/archive/refs/tags/v1.1.tar.gz
+tar -xzf broadcom-wl-fixes-1.1.tar.gz
+cd broadcom-wl-fixes-1.1
 ```
 
 Then check the computer:
@@ -46,7 +46,7 @@ bash mactolife-broadcom-wl-fixes-status
 ```
 
 Run the scripts from this folder: the install and upgrade use the patches in
-its `patches` folder. With git, `git clone --branch v1
+its `patches` folder. With git, `git clone --branch v1.1
 https://github.com/stormnz/broadcom-wl-fixes.git` gives the same files, in a
 folder named `broadcom-wl-fixes`.
 

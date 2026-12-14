@@ -137,3 +137,13 @@ only the other record:
 rm ~/mactolife-broadcom-wl-fixes-before.txt
 ```
 
+Restart the computer (`sudo systemctl reboot`) to finish the change of driver.
+
+After the restart the WiFi interface may have a new name (for example `wlp3s0` may
+become `wlan0`). A WiFi configuration tied to the old name will not connect.
+Reconfigure it, or remove the tie to the old name (`nmcli connection show` lists
+your connections):
+
+```
+sudo nmcli connection modify "<connection name>" connection.interface-name ""
+```

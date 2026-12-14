@@ -2,9 +2,9 @@
 
 [← Overview](OVERVIEW.md)
 
-These checks change nothing. The script `mactolife-broadcom-wl-fixes-status`
+The script `mactolife-broadcom-wl-fixes-status`
 runs the same checks and prints the same lines; this document shows how to make
-each check by hand. Run them as yourself, not with `sudo`.
+each check by hand. Do not use `sudo` for any of these commands.
 
 ## Computer
 
@@ -27,20 +27,15 @@ If Secure Boot is active, see the Secure Boot note in [Install](INSTALL.md).
 
 ## Networking
 
-For each WiFi interface:
-
 ```
-for n in /sys/class/net/*; do [ -e "$n/wireless" ] || [ -e "$n/phy80211" ] || continue; echo "$(basename "$n"): $(basename "$(readlink -f "$n/device/driver")")"; done
 systemctl is-active NetworkManager
-nmcli -t -f DEVICE,TYPE,STATE device
 /usr/sbin/NetworkManager --print-config | grep '^connection.auth-retries='
 ```
 
 | Line | Meaning |
 | --- | --- |
-| Driver | The driver attached to each WiFi interface, e.g. `wlp3s0: wl`, `wlp3s0: b43` |
-| NetworkManager | For each WiFi interface: `managed`, or `unmanaged` if `nmcli` shows it as unmanaged; `disabled` if NetworkManager is not running |
-| Retries | The `connection.auth-retries` value in effect: `0` with the optional setting from install step 6; blank if not set (NetworkManager's default is 3) |
+| NetworkManager | `running`, or `disabled` if NetworkManager is not running |
+| Retries | The `connection.auth-retries` value in effect: `0` with the optional setting from install step 6; blank if not set (NetworkManager's default is 3); `N/A` if NetworkManager is not running |
 
 ## mactolife
 
@@ -48,7 +43,6 @@ Only when the mactolife driver is installed.
 
 ```
 dpkg-query -W -f='${Package} ${Version} ${db:Status-Abbrev}\n' broadcom-sta-dkms
-ls /sys/module/wl/parameters/wl_deaf_recover
 apt-mark showhold
 /usr/sbin/dkms status
 cat ~/mactolife-broadcom-wl-fixes-packages.txt
@@ -57,10 +51,9 @@ cat ~/mactolife-broadcom-wl-fixes-packages.txt
 | Line | Meaning |
 | --- | --- |
 | Version | The installed driver, e.g. `broadcom-sta-dkms 6.30.223.271-26+mactolife2` |
-| Loaded | `yes` if the patched driver is running: only the patched driver has the `wl_deaf_recover` parameter |
 | Held | `yes` if `dpkg-query` shows `hi` and `apt-mark showhold` lists `broadcom-sta-dkms` (dpkg holds it, and apt sees the hold) |
 | Kernel | The kernels dkms has built the driver for |
-| Added packages | The packages the install added (see [Uninstall](UNINSTALL.md) step U6) |
+| Added packages | The number of packages the install added; the command in brackets lists them |
 
 New mactolife patch sets are published at
 https://github.com/stormnz/broadcom-wl-fixes; nothing on the computer can
@@ -68,9 +61,28 @@ tell you about them.
 
 ## WiFi device
 
+One section for each WiFi device: each PCI network controller, and any other
+device that has a WiFi interface (a USB adapter, say).
+
 ```
 lspci -nnk -d 14e4:
+ls -l /sys/bus/ssb/devices/*/driver /sys/bus/bcma/devices/*/driver
+ls /sys/module/wl/parameters
+cat /sys/module/wl/parameters/wl_deaf_recover
+dpkg --verify broadcom-sta-dkms
+for n in /sys/class/net/*; do [ -e "$n/wireless" ] || [ -e "$n/phy80211" ] || continue; echo "$(basename "$n"): $(readlink -f "$n/device")"; done
+nmcli -t -f DEVICE,TYPE,STATE device
 ```
+
+| Line | Meaning |
+| --- | --- |
+| Chip | The chip, from the table below; for a device that is not Broadcom, its vendor and device numbers, e.g. `8086:24fd` |
+| Driver | The WiFi driver attached to the device, e.g. `wl`, `b43`, `brcmsmac`; `none` if no driver is attached. With `b43`, `b43legacy` or `brcmsmac`, `lspci` shows a bridge driver (`b43-pci-bridge` or `bcma-pci-bridge`) as the kernel driver in use, and the WiFi driver is the one attached to the chip's core, shown by the first `ls` command. `wl (with unknown patches)` means the `wl` driver has been patched, but the mactolife package is not installed, so the script cannot tell what the patches are. The script reports this if the running `wl` driver has the `wl_deaf_recover` setting, or if `dpkg --verify broadcom-sta-dkms` shows that files in `/usr/src` have been changed. |
+| wl_deaf_recover | Shown only when the driver is `wl`. The patched driver's chip recovery setting (fix 4): `1` detects a chip that has stopped and resets it; `0` detects and logs only. Blank if the running driver does not have the setting, e.g. the patched driver is not loaded yet |
+| Interface | The device's WiFi interfaces, e.g. `wlp3s0`; `none` if the driver has not created one, e.g. because its firmware is missing |
+| NetworkManager | For one interface: `managed`, or `unmanaged` if `nmcli` shows it as unmanaged; for more than one, the same for each, e.g. `wlp3s0: managed, p2p0: unmanaged`; `disabled` if NetworkManager is not running; `N/A` if there is no interface |
+
+Each Broadcom device also gets a Verdict and Reason (below); other devices get none.
 
 `14e4` is Broadcom's PCI vendor number. Look for a `Network controller`; the
 device number after `14e4:` identifies the chip:
@@ -97,5 +109,9 @@ The fixes have been tested on the BCM4331, BCM4360, BCM4322 and BCM43224.
 | Potential candidate | Distribution not tested | Not one of the [tested systems](OVERVIEW.md#tested-systems) |
 | Strong candidate | Fixes known problems, including freezes | A BCM4331 on a tested system: the fixes recover it when it stops sending and receiving |
 | Candidate | Fixes known problems | Another tested chip on a tested system |
+
+When the driver has unknown patches, the verdict ends with `(ignoring unknown patches)`. The verdict is based only on the chip and the distribution, because the script cannot tell what the unknown patches do.
+
+Installing mactolife replaces the patched driver. Settings the old driver used may be left in `/etc/modprobe.d`. If the kernel log shows `unknown parameter` for `wl` after installing, remove that setting.
 
 If the chip is not on the `wl` driver now, installing switches it to `wl`.

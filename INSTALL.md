@@ -10,9 +10,9 @@ Check the computer with [STATUS.md](STATUS.md) first, and read the [overview](OV
 
 ## Before you start
 
-Download and unpack release v1 as the [README](README.md#getting-the-files)
+Download and unpack release v1.1 as the [README](README.md#getting-the-files)
 describes. The commands below expect it in your home folder, as
-`~/broadcom-wl-fixes-1`; if you put it elsewhere, change that path.
+`~/broadcom-wl-fixes-1.1`; if you put it elsewhere, change that path.
 
 All commands below are run as your own user, from your home folder unless a
 step says otherwise. Commands that need root use `sudo`.
@@ -119,16 +119,18 @@ Ubuntu use
 `linux-headers-generic` instead of `linux-headers-amd64`.
 
 ```
+since=$(date '+%Y-%m-%d  %H:%M:%S')
 sudo apt-get --no-install-recommends build-dep broadcom-sta 2>&1 | tee ~/mactolife-broadcom-wl-fixes-build.log
 sudo apt-get --no-install-recommends install linux-headers-amd64 2>&1 | tee -a ~/mactolife-broadcom-wl-fixes-build.log
-tr -d '\r' < ~/mactolife-broadcom-wl-fixes-build.log | sed -n 's/^Selecting previously unselected package \(.*\)\.$/\1/p' | sed 's/:.*//' >> ~/mactolife-broadcom-wl-fixes-packages.txt
+awk -v since="$since" '/^Start-Date:/ { s = substr($0, 13); f = 0 } /^Commandline: apt-get --no-install-recommends build-dep broadcom-sta$/ && s >= since { p = ""; f = 1; next } f && /^Install: / { p = substr($0, 10) } END { print p }' /var/log/apt/history.log | sed 's/ ([^)]*)//g' | tr ',' '\n' | sed 's/^ *//; s/:.*//' | grep -v -x -e '' -e broadcom-sta-dkms >> ~/mactolife-broadcom-wl-fixes-packages.txt
+awk -v since="$since" '/^Start-Date:/ { s = substr($0, 13); f = 0 } /^Commandline: apt-get --no-install-recommends install linux-headers-/ && s >= since { p = ""; f = 1; next } f && /^Install: / { p = substr($0, 10) } END { print p }' /var/log/apt/history.log | sed 's/ ([^)]*)//g' | tr ',' '\n' | sed 's/^ *//; s/:.*//' | grep -v -x -e '' -e broadcom-sta-dkms >> ~/mactolife-broadcom-wl-fixes-packages.txt
 sort -u -o ~/mactolife-broadcom-wl-fixes-packages.txt ~/mactolife-broadcom-wl-fixes-packages.txt
 wc -l < ~/mactolife-broadcom-wl-fixes-packages.txt
 dpkg-query -W -f='${Package} ${db:Status-Abbrev}\n' linux-headers-$(uname -r)
 ```
 
 The record lists only the packages these two commands newly installed, not
-packages that were already there.
+packages that were already there. `since` is the time just before apt runs, so only apt's log entries from then on are checked.
 
 Checks:
 - The count equals the number of packages apt said it newly installed, both
@@ -141,12 +143,12 @@ Everything happens in one folder in your home. No `sudo`.
 
 ```
 mkdir ~/mactolife-broadcom-wl-fixes-build && cd ~/mactolife-broadcom-wl-fixes-build
-echo "Patches: $(ls ~/broadcom-wl-fixes-1/patches/*.patch | wc -l), without Debian paths: $(grep -L 'amd64/src/' ~/broadcom-wl-fixes-1/patches/*.patch | wc -l)"
+echo "Patches: $(ls ~/broadcom-wl-fixes-1.1/patches/*.patch | wc -l), without Debian paths: $(grep -L 'amd64/src/' ~/broadcom-wl-fixes-1.1/patches/*.patch | wc -l)"
 apt-get source --download-only broadcom-sta
 dpkg-source -x broadcom-sta_*.dsc
 cd broadcom-sta-*/
 ls -d amd64/src/wl/sys
-for p in ~/broadcom-wl-fixes-1/patches/*.patch; do [ -f "$p" ] || continue; cp "$p" "debian/patches/mactolife-$(basename "$p")"; echo "mactolife-$(basename "$p")" >> debian/patches/series; done
+for p in ~/broadcom-wl-fixes-1.1/patches/*.patch; do [ -f "$p" ] || continue; cp "$p" "debian/patches/mactolife-$(basename "$p")"; echo "mactolife-$(basename "$p")" >> debian/patches/series; done
 tail -n 8 debian/patches/series
 v=$(dpkg-parsechangelog -S Version); d=$(dpkg-parsechangelog -S Distribution)
 { printf 'broadcom-sta (%s+mactolife1) %s; urgency=medium\n\n  * mactolife broadcom-wl-fixes patch set 1: add wlfix1 to wlfix6.\n    https://github.com/stormnz/broadcom-wl-fixes\n\n -- Raine Storm Softworks Limited <broadcom-wl-fixes@storm.nz>  %s\n\n' "$v" "$d" "$(date -R)"; cat debian/changelog; } > debian/changelog.new && mv debian/changelog.new debian/changelog
@@ -189,8 +191,9 @@ over it; otherwise it is a new install. dkms then builds the driver for each
 installed kernel.
 
 ```
+since=$(date '+%Y-%m-%d  %H:%M:%S')
 sudo apt-get install ./../broadcom-sta-dkms_*+mactolife*_*.deb 2>&1 | tee ~/mactolife-broadcom-wl-fixes-install.log
-tr -d '\r' < ~/mactolife-broadcom-wl-fixes-install.log | sed -n 's/^Selecting previously unselected package \(.*\)\.$/\1/p' | sed 's/:.*//' | grep -v '^broadcom-sta-dkms$' >> ~/mactolife-broadcom-wl-fixes-packages.txt
+awk -v since="$since" '/^Start-Date:/ { s = substr($0, 13); f = 0 } /^Commandline: apt-get install .*broadcom-sta-dkms_/ && s >= since { p = ""; f = 1; next } f && /^Install: / { p = substr($0, 10) } END { print p }' /var/log/apt/history.log | sed 's/ ([^)]*)//g' | tr ',' '\n' | sed 's/^ *//; s/:.*//' | grep -v -x -e '' -e broadcom-sta-dkms >> ~/mactolife-broadcom-wl-fixes-packages.txt
 sort -u -o ~/mactolife-broadcom-wl-fixes-packages.txt ~/mactolife-broadcom-wl-fixes-packages.txt
 wc -l < ~/mactolife-broadcom-wl-fixes-packages.txt
 sleep 5
@@ -240,3 +243,13 @@ with both settings.
 
 The build folder and logs are kept for upgrades. The uninstall removes them.
 
+Restart the computer (`sudo systemctl reboot`) to load the patched driver.
+
+After the restart the WiFi interface may have a new name (for example `wlan0` may
+become `wlp3s0`). A WiFi configuration tied to the old name will not connect.
+Reconfigure it, or remove the tie to the old name (`nmcli connection show` lists
+your connections):
+
+```
+sudo nmcli connection modify "<connection name>" connection.interface-name ""
+```

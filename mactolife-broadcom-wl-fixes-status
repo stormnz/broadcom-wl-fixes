@@ -4,7 +4,7 @@
 # Run it as yourself, not with sudo: it reads records in your home folder.
 # https://github.com/stormnz/broadcom-wl-fixes  (STATUS.md has the same checks by hand)
 
-VERSION="1"
+VERSION="1.1"
 PROJECT="mactolife-broadcom-wl-fixes"
 PKG="broadcom-sta-dkms"
 BEFORE="$HOME/$PROJECT-before.txt"
@@ -45,18 +45,13 @@ installed_version() {   # $1 package -> version if installed (held or not), else
 installed_state() {
     say "mactolife"
     line "Version:" "$PKG $pkg_ver"
-    if [ -e "$R/sys/module/wl/parameters/wl_deaf_recover" ]; then
-        line "Loaded:" "yes"
-    else
-        line "Loaded:" "no"
-    fi
     case "$(dpkg-query -W -f='${db:Status-Abbrev}' "$PKG" 2>/dev/null)" in
         hi*) line "Held:" "yes" ;;
         *)   line "Held:" "no" ;;
     esac
     line "Kernel:" "${built:-N/A}"
     if [ -f "$RECORD" ]; then
-        line "Added packages:" "$(tr '\n' ' ' < "$RECORD")"
+        line "Added packages:" "$(grep -c . "$RECORD") (cat ~/$PROJECT-packages.txt)"
     fi
     say ""
 }
@@ -123,35 +118,46 @@ read_distro() {
     esac
 }
 
-# Sets: chips_found best_* for the first Broadcom WiFi device (most Macs have one)
-read_chip() {
-    chips_found=0
-    best_slot=""; best_dev=""; best_chip=""; best_drv="none"; best_wl="no"
+# Sets: devices, one sysfs path per line: each PCI WiFi device, then any other
+# device that has a WiFi interface (a USB adapter, say)
+read_devices() {
+    devices=""
     for d in "$R"/sys/bus/pci/devices/*; do
-        [ -r "$d/vendor" ] || continue
-        [ "$(cat "$d/vendor")" = "0x14e4" ] || continue
         case "$(cat "$d/class" 2>/dev/null)" in 0x0280*) ;; *) continue ;; esac
-        chips_found=$((chips_found + 1))
-        [ "$chips_found" -eq 1 ] || continue
-        best_slot=$(basename "$d")
-        best_dev=$(sed 's/^0x//' "$d/device")
-        best_chip=$(chip_name "$best_dev")
-        if [ -e "$d/driver" ]; then
-            best_drv=$(basename "$(readlink -f "$d/driver")")
-        fi
-        [ -n "$best_chip" ] && best_wl="yes"
-        [ -n "$best_chip" ] || best_chip="Broadcom 14e4:$best_dev"
+        devices="$devices$(readlink -f "$d")
+"
+    done
+    for n in "$R"/sys/class/net/*; do
+        [ -e "$n/wireless" ] || [ -e "$n/phy80211" ] || continue
+        p=$(readlink -f "$n/device") || continue
+        known=""
+        while IFS= read -r dev; do
+            [ -n "$dev" ] || continue
+            case "$p" in "$dev"|"$dev"/*) known="yes" ;; esac
+        done <<EOD
+$devices
+EOD
+        [ -n "$known" ] || devices="$devices$p
+"
     done
 }
 
-drv_desc() {
-    case "$1" in
-        wl) echo "wl (Broadcom's driver)" ;;
-        bcma-pci-bridge|ssb|b43-pci-bridge|b43|b43legacy|brcmsmac) echo "$1 (open-source b43/brcmsmac)" ;;
-        brcmfmac) echo "brcmfmac (open-source, for newer chips)" ;;
-        none) echo "none loaded" ;;
-        *) echo "$1" ;;
+# $1 device path -> the driver attached to it. A Broadcom chip on b43, b43legacy
+# or brcmsmac is bound to a bridge driver (ssb or bcma), and the WiFi driver is
+# bound to the chip's core under that bridge.
+dev_driver() {
+    drv=""
+    [ -e "$1/driver" ] && drv=$(basename "$(readlink -f "$1/driver")")
+    case "$drv" in
+        b43-pci-bridge|bcma-pci-bridge)
+            drv=""
+            for c in "$1"/ssb* "$1"/bcma*; do
+                [ -e "$c/driver" ] || continue
+                cd_=$(basename "$(readlink -f "$c/driver")")
+                case ", $drv, " in *", $cd_, "*) ;; *) drv="${drv:+$drv, }$cd_" ;; esac
+            done ;;
     esac
+    echo "${drv:-none}"
 }
 
 secure_boot_state() {   # "not supported", "active" or "disabled", from the firmware's own variable
@@ -190,12 +196,19 @@ cmd_check() {
         pkg_ver=$(installed_version "$PKG")
     fi
     case "$pkg_ver" in *mactolife*) ours="yes" ;; esac
+    # Patches that are not ours: the installed source has been changed, or the
+    # loaded wl has the parameter only a patched build has.
+    unknown=""
+    if [ -z "$ours" ]; then
+        if [ -n "$pkg_ver" ] && dpkg --verify "$PKG" 2>/dev/null | grep -q ' /usr/src/'; then unknown="yes"; fi
+        [ -e "$R/sys/module/wl/parameters/wl_deaf_recover" ] && unknown="yes"
+    fi
     newest=""
     for v in $(apt-cache showsrc broadcom-sta 2>/dev/null | sed -n 's/^Version: //p'); do
         if [ -z "$newest" ] || dpkg --compare-versions "$v" gt "$newest"; then newest=$v; fi
     done
     if [ -z "$newest" ]; then
-        line "Source:" "unknown"
+        line "Source:" "N/A"
     elif [ -z "$ours" ] || [ "$newest" = "${pkg_ver%%+mactolife*}" ]; then
         line "Source:" "$PKG $newest"
     else
@@ -220,93 +233,114 @@ cmd_check() {
 
     say "Networking"
     if command -v systemctl >/dev/null 2>&1 && systemctl is-active --quiet NetworkManager 2>/dev/null; then nm="yes"; else nm="no"; fi
-    found=0
-    for n in "$R"/sys/class/net/*; do
-        [ -e "$n/wireless" ] || [ -e "$n/phy80211" ] || continue
-        found=1
-        ifn=$(basename "$n")
-        d="none"
-        [ -e "$n/device/driver" ] && d=$(basename "$(readlink -f "$n/device/driver")")
-        line "Driver:" "$ifn: $d"
-        if [ "$nm" = "yes" ]; then
-            if [ "$(nmcli -t -f DEVICE,STATE device 2>/dev/null | awk -F: -v i="$ifn" '$1 == i { print $2 }')" = "unmanaged" ]; then
-                line "NetworkManager:" "$ifn: unmanaged"
-            else
-                line "NetworkManager:" "$ifn: managed"
-            fi
-        else
-            line "NetworkManager:" "$ifn: disabled"
-        fi
-    done
-    if [ "$found" = 0 ]; then
-        line "Driver:" "no WiFi interface"
-        if [ "$nm" = "yes" ]; then line "NetworkManager:" "N/A"; else line "NetworkManager:" "disabled"; fi
-    fi
     if [ "$nm" = "yes" ]; then
+        line "NetworkManager:" "running"
         retries=$(/usr/sbin/NetworkManager --print-config 2>/dev/null | sed -n 's/^connection.auth-retries=//p' | head -n 1)
         line "Retries:" "$retries"
     else
+        line "NetworkManager:" "disabled"
         line "Retries:" "N/A"
     fi
     say ""
 
     [ -n "$ours" ] && installed_state
 
-    read_chip
-    if [ "$chips_found" -eq 0 ]; then
+    read_devices
+    broadcom=0
+    while IFS= read -r dev; do
+        [ -n "$dev" ] || continue
+        say "WiFi device $(basename "$dev")"
+        is_bcm=""; dev_id=""
+        if [ -r "$dev/vendor" ]; then
+            ven=$(sed 's/^0x//' "$dev/vendor"); dev_id=$(sed 's/^0x//' "$dev/device")
+            if [ "$ven" = "14e4" ]; then
+                is_bcm="yes"
+                chip=$(chip_name "$dev_id")
+                if [ -n "$chip" ]; then wl_chip="yes"; else wl_chip="no"; chip="Broadcom 14e4:$dev_id"; fi
+            else
+                chip="$ven:$dev_id"
+            fi
+        elif [ -r "$dev/../idVendor" ]; then
+            chip="$(cat "$dev/../idVendor"):$(cat "$dev/../idProduct")"
+        else
+            chip="unknown"
+        fi
+        line "Chip:" "$chip"
+        drv=$(dev_driver "$dev")
+        [ -n "$unknown" ] && [ "$drv" = "wl" ] && drv="wl (with unknown patches)"
+        line "Driver:" "$drv"
+        case "$drv" in
+            wl|"wl "*) line "wl_deaf_recover:" "$(cat "$R/sys/module/wl/parameters/wl_deaf_recover" 2>/dev/null)" ;;
+        esac
+
+        ifs=""; nms=""; count=0
+        for n in "$R"/sys/class/net/*; do
+            [ -e "$n/wireless" ] || [ -e "$n/phy80211" ] || continue
+            p=$(readlink -f "$n/device") || continue
+            case "$p" in "$dev"|"$dev"/*) ;; *) continue ;; esac
+            ifn=$(basename "$n")
+            if [ "$nm" = "yes" ]; then
+                if [ "$(nmcli -t -f DEVICE,STATE device </dev/null 2>/dev/null | awk -F: -v i="$ifn" '$1 == i { print $2 }')" = "unmanaged" ]; then
+                    st="unmanaged"
+                else
+                    st="managed"
+                fi
+            else
+                st="disabled"
+            fi
+            count=$((count + 1))
+            ifs="${ifs:+$ifs, }$ifn"; nms="${nms:+$nms, }$ifn: $st"
+        done
+        if [ "$count" -eq 0 ]; then
+            line "Interface:" "none"
+            if [ "$nm" = "yes" ]; then line "NetworkManager:" "N/A"; else line "NetworkManager:" "disabled"; fi
+        elif [ "$count" -eq 1 ]; then
+            line "Interface:" "$ifs"
+            line "NetworkManager:" "$st"
+        else
+            line "Interface:" "$ifs"
+            line "NetworkManager:" "$nms"
+        fi
+
+        if [ -n "$is_bcm" ]; then
+            broadcom=$((broadcom + 1))
+            tested="no"
+            case "$TESTED_CHIPS" in *" $chip "*) tested="yes" ;; esac
+            if [ -n "$ours" ]; then
+                verdict="Already installed"
+                reason="mactolife installed"
+            elif [ "$wl_chip" = "no" ]; then
+                verdict="Not a candidate"
+                reason="Chip not supported by Broadcom wl"
+            elif [ "$distro_state" = "unsupported" ]; then
+                verdict="Potential candidate"
+                reason="Distribution not supported"
+            elif [ "$tested" = "no" ] || [ "$distro_state" = "untested" ]; then
+                verdict="Potential candidate"
+                if [ "$tested" = "no" ]; then
+                    reason="Chip not tested"
+                else
+                    reason="Distribution not tested"
+                fi
+            elif [ "$chip" = "BCM4331" ]; then
+                verdict="Strong candidate"
+                reason="Fixes known problems, including freezes"
+            else
+                verdict="Candidate"
+                reason="Fixes known problems"
+            fi
+            [ "$drv" = "wl (with unknown patches)" ] && verdict="$verdict (ignoring unknown patches)"
+            verdict_line "$verdict"
+            line "Reason:" "$reason"
+        fi
+        say ""
+    done <<EOD
+$devices
+EOD
+    if [ "$broadcom" -eq 0 ]; then
         say "WiFi"
         verdict_line "Not a candidate"
         line "Reason:" "No Broadcom WiFi device"
-        return 0
-    fi
-    say "WiFi device $best_slot"
-    line "Chip:" "$best_chip"
-    if [ "$best_drv" = "wl" ] && [ -e "$R/sys/module/wl/parameters/wl_deaf_recover" ] && [ -z "$ours" ]; then
-        line "Note:" "mactolife has been manually applied"
-    fi
-    tested="no"
-    case "$TESTED_CHIPS" in *" $best_chip "*) tested="yes" ;; esac
-    switch=""
-    [ "$best_drv" = "wl" ] || switch="requires switching to wl"
-
-    if [ -n "$ours" ]; then
-        verdict="Already installed"
-        reason="mactolife installed"
-    elif [ "$best_wl" = "no" ]; then
-        verdict="Not a candidate"
-        reason="Chip not supported by Broadcom wl"
-    elif [ "$distro_state" = "unsupported" ]; then
-        verdict="Potential candidate"
-        reason="Distribution not supported"
-    elif [ "$tested" = "no" ] || [ "$distro_state" = "untested" ]; then
-        verdict="Potential candidate"
-        if [ "$tested" = "no" ]; then
-            reason="Chip not tested"
-        else
-            reason="Distribution not tested"
-        fi
-    elif [ "$best_chip" = "BCM4331" ]; then
-        verdict="Strong candidate"
-        reason="Fixes known problems, including freezes"
-    else
-        verdict="Candidate"
-        reason="Fixes known problems"
-    fi
-    verdict_line "$verdict"
-    line "Reason:" "$reason"
-    if [ -n "$switch" ] && [ "$best_wl" = "yes" ]; then
-        if [ "$best_drv" = "none" ]; then
-            line "" "No driver is loaded for this chip, so installing would also install and load Broadcom's wl driver."
-        else
-            line "" "This computer uses $(drv_desc "$best_drv"), so installing would also switch it to Broadcom's wl driver."
-        fi
-    fi
-    case "$sb" in
-        active)
-            [ "$best_wl" = "yes" ] && line "" "Secure Boot is active: the key dkms signs the driver with must be enrolled (MOK) before the driver will load. See INSTALL.md." ;;
-    esac
-    if [ "$nm" = "no" ] && [ "$best_wl" = "yes" ] && [ -z "$ours" ]; then
-        line "" "NetworkManager is not running, so the optional NetworkManager setting (INSTALL.md step 6) would have no effect."
     fi
     return 0
 }
