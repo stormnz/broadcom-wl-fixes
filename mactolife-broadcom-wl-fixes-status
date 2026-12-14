@@ -1,14 +1,19 @@
 #!/bin/bash
 # mactolife-broadcom-wl-fixes-status: read-only check of this computer for the
 # mactolife broadcom-wl-fixes patched Broadcom wl driver. It changes nothing.
-# Run it as yourself, not with sudo: it reads records in your home folder.
+# Run it as yourself, not with sudo.
 # https://github.com/stormnz/broadcom-wl-fixes  (STATUS.md has the same checks by hand)
 
-VERSION="1.1"
+VERSION="1.2"
 PROJECT="mactolife-broadcom-wl-fixes"
+PATCHSET="1"
 PKG="broadcom-sta-dkms"
-BEFORE="$HOME/$PROJECT-before.txt"
-RECORD="$HOME/$PROJECT-packages.txt"
+STATE="/var/lib/$PROJECT"
+BEFORE="$STATE/before.txt"
+RECORD="$STATE/packages.txt"
+# Where releases v1 and v1.1 kept them; the next install, upgrade or uninstall moves them
+[ -f "$BEFORE" ] || [ ! -f "$HOME/$PROJECT-before.txt" ] || BEFORE="$HOME/$PROJECT-before.txt"
+[ -f "$RECORD" ] || [ ! -f "$HOME/$PROJECT-packages.txt" ] || RECORD="$HOME/$PROJECT-packages.txt"
 
 # Test hook: point the check at a fake /sys and /etc.
 R="${WLCHECK_ROOT:-}"
@@ -45,13 +50,14 @@ installed_version() {   # $1 package -> version if installed (held or not), else
 installed_state() {
     say "mactolife"
     line "Version:" "$PKG $pkg_ver"
+    line "Patch set:" "$inst_set (this release: $PATCHSET)"
     case "$(dpkg-query -W -f='${db:Status-Abbrev}' "$PKG" 2>/dev/null)" in
         hi*) line "Held:" "yes" ;;
         *)   line "Held:" "no" ;;
     esac
     line "Kernel:" "${built:-N/A}"
     if [ -f "$RECORD" ]; then
-        line "Added packages:" "$(grep -c . "$RECORD") (cat ~/$PROJECT-packages.txt)"
+        line "Added packages:" "$(grep -c . "$RECORD") (cat $RECORD)"
     fi
     say ""
 }
@@ -191,11 +197,11 @@ cmd_check() {
     read_distro
     say "Distribution"
     line "Release:" "${os_name:-unknown}"
-    pkg_ver=""; ours=""
+    pkg_ver=""; ours=""; inst_set=""; rebuild=""
     if command -v dpkg-query >/dev/null 2>&1; then
         pkg_ver=$(installed_version "$PKG")
     fi
-    case "$pkg_ver" in *mactolife*) ours="yes" ;; esac
+    case "$pkg_ver" in *mactolife*) ours="yes"; inst_set=${pkg_ver##*+mactolife} ;; esac
     # Patches that are not ours: the installed source has been changed, or the
     # loaded wl has the parameter only a patched build has.
     unknown=""
@@ -213,6 +219,7 @@ cmd_check() {
         line "Source:" "$PKG $newest"
     else
         line "Source:" "${C_RED}$PKG $newest${C_OFF}"
+        rebuild="yes"
     fi
     if [ -f "$BEFORE" ]; then
         replaced=$(sed -n 2p "$BEFORE" | sed -n 's/^\(broadcom-sta-dkms [^ ]*\) [ih]i.*/\1/p')
@@ -307,8 +314,23 @@ cmd_check() {
             tested="no"
             case "$TESTED_CHIPS" in *" $chip "*) tested="yes" ;; esac
             if [ -n "$ours" ]; then
-                verdict="Already installed"
-                reason="mactolife installed"
+                case "$inst_set" in
+                    ''|*[!0-9]*) verdict="Already installed"; reason="mactolife installed" ;;
+                    *)
+                        if [ "$inst_set" -lt "$PATCHSET" ]; then
+                            verdict="Upgrade available"
+                            reason="Patch set $inst_set installed; this release has patch set $PATCHSET"
+                        elif [ "$inst_set" -gt "$PATCHSET" ]; then
+                            verdict="Already installed"
+                            reason="Patch set $inst_set installed; this release has patch set $PATCHSET"
+                        elif [ -n "$rebuild" ]; then
+                            verdict="Rebuild needed"
+                            reason="Updated driver source"
+                        else
+                            verdict="Already installed"
+                            reason="mactolife patch set $inst_set installed"
+                        fi ;;
+                esac
             elif [ "$wl_chip" = "no" ]; then
                 verdict="Not a candidate"
                 reason="Chip not supported by Broadcom wl"
@@ -351,7 +373,7 @@ if [ "${1:-}" = "--version" ]; then
     exit 0
 fi
 if [ "$(id -u)" = 0 ]; then
-    echo "Do not run this as root or with sudo. It reads the install's records in your home folder."
+    echo "Do not run this as root or with sudo. It reads the install's records in $STATE."
     exit 1
 fi
 cmd_check

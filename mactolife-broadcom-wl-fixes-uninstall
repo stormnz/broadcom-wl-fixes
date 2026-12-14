@@ -2,7 +2,7 @@
 # mactolife-broadcom-wl-fixes-uninstall
 #
 # Removes the mactolife patched Broadcom wl driver and everything else the
-# install added, following UNINSTALL.md steps U0 to U7. It shows each
+# install added, following UNINSTALL.md steps U0 to U6. It shows each
 # step and each command before running it, asks before every change, and stops
 # at the first check that fails, saying what has been changed so far.
 #
@@ -12,16 +12,20 @@
 
 set -o pipefail
 
-VERSION="1.1"
+VERSION="1.2"
 PROJECT="mactolife-broadcom-wl-fixes"
 PKG="broadcom-sta-dkms"
 SOURCES="/etc/apt/sources.list.d/$PROJECT.sources"
 NMCONF="/etc/NetworkManager/conf.d/90-$PROJECT.conf"
-BEFORE="$HOME/$PROJECT-before.txt"
-RECORD="$HOME/$PROJECT-packages.txt"
-BUILD="$HOME/$PROJECT-build"
-BUILDLOG="$HOME/$PROJECT-build.log"
-INSTLOG="$HOME/$PROJECT-install.log"
+STATE="/var/lib/$PROJECT"
+BEFORE="$STATE/before.txt"
+RECORD="$STATE/packages.txt"
+# Where releases v1 and v1.1 kept these files
+OLDBEFORE="$HOME/$PROJECT-before.txt"
+OLDRECORD="$HOME/$PROJECT-packages.txt"
+OLDBUILDLOG="$HOME/$PROJECT-build.log"
+OLDINSTLOG="$HOME/$PROJECT-install.log"
+OLDBUILD="$HOME/$PROJECT-build"
 STEP="the start"
 CHANGED=()
 LEFT=()
@@ -41,6 +45,7 @@ step() { STEP="step $1"; printf '\n%s== Step %s: %s ==%s\n' "$G" "$1" "$2" "$OFF
 warn() { printf '%s%s%s\n' "$RED" "$*" "$OFF"; }   # something unexpected: bold red
 cmd()  { printf '%s$ %s%s\n' "$B" "$1" "$OFF"; }   # show a command, in bold
 run()  { cmd "$1"; bash -c "$1"; }
+q()    { printf '%q' "$1"; }   # quote a path for a command line
 ok()   { printf 'Check: %s: OK\n' "$1"; }
 
 stop() {
@@ -82,6 +87,71 @@ wait_for_apt_cache() {   # PackageKit rewrites apt's cache just after package ch
     done
 }
 
+make_state() {   # create $STATE for the records, if it is not there yet
+    [ -d "$STATE" ] && return 0
+    run "sudo mkdir $STATE" || stop "could not create $STATE."
+    CHANGED+=("$STATE (folder for the records)")
+}
+
+old_files() {   # what releases v1 and v1.1 left in the home folder
+    local f
+    for f in "$OLDBEFORE" "$OLDRECORD" "$OLDBUILDLOG" "$OLDINSTLOG" "$OLDBUILD"; do
+        [ -e "$f" ] && echo "$f"
+    done
+}
+
+move_old_files() {   # move the records of releases v1 and v1.1 to $STATE, and offer to remove their logs and build folder
+    [ -n "$(old_files)" ] || return 0
+    STEP="the clean-up"
+    printf '\n%s== %s ==%s\n' "$G" "Clean up files from an earlier release" "$OFF"
+    say "Releases v1 and v1.1 left these in your home folder:"
+    old_files | sed 's/^/  - /'
+    say "This release keeps its records in $STATE, and its logs in the build folder inside the release folder."
+    if [ -e "$OLDBEFORE" ] || [ -e "$OLDRECORD" ]; then
+        [ -e "$OLDBEFORE" ] && run "cat $(q "$OLDBEFORE")"
+        [ -e "$OLDRECORD" ] && say "$OLDRECORD lists $(grep -c . "$OLDRECORD") build packages."
+        if [ -e "$OLDBEFORE" ] && [ -e "$BEFORE" ] && ! cmp -s "$OLDBEFORE" "$BEFORE"; then
+            run "cat $BEFORE"
+            stop "$OLDBEFORE and $BEFORE differ. Keep the one that shows what was in place before the first install, remove the other, then run this again."
+        fi
+        ask "Move the records to $STATE?" || stop "this release needs the records in $STATE."
+        make_state
+        if [ -e "$OLDBEFORE" ]; then
+            [ -e "$BEFORE" ] || run "sudo cp $(q "$OLDBEFORE") $BEFORE" || stop "could not copy $OLDBEFORE."
+            cmp -s "$OLDBEFORE" "$BEFORE" || stop "$BEFORE does not match $OLDBEFORE; $OLDBEFORE is kept."
+            run "rm $(q "$OLDBEFORE")" || stop "could not remove $OLDBEFORE."
+            CHANGED+=("$OLDBEFORE moved to $BEFORE")
+        fi
+        if [ -e "$OLDRECORD" ]; then
+            if [ -e "$RECORD" ]; then
+                run "sort -u $(q "$OLDRECORD") $RECORD | sudo tee $RECORD.new > /dev/null && sudo mv $RECORD.new $RECORD" || stop "could not add $OLDRECORD to $RECORD."
+            else
+                run "sudo cp $(q "$OLDRECORD") $RECORD" || stop "could not copy $OLDRECORD."
+            fi
+            [ -z "$(grep -vxF -f "$RECORD" "$OLDRECORD")" ] || stop "$RECORD does not hold every package in $OLDRECORD; $OLDRECORD is kept."
+            run "rm $(q "$OLDRECORD")" || stop "could not remove $OLDRECORD."
+            CHANGED+=("$OLDRECORD moved to $RECORD")
+        fi
+        ok "records in $STATE"
+    fi
+    if [ -e "$OLDBUILDLOG" ] || [ -e "$OLDINSTLOG" ]; then
+        if ask "Remove the old logs?"; then
+            run "rm -f $(q "$OLDBUILDLOG") $(q "$OLDINSTLOG")" || stop "could not remove the old logs."
+            CHANGED+=("old logs removed from your home folder")
+        else
+            say "The old logs are kept; you can remove them at any time."
+        fi
+    fi
+    if [ -e "$OLDBUILD" ]; then
+        if ask "Remove the old build folder?"; then
+            run "rm -rf $(q "$OLDBUILD")" || stop "could not remove $OLDBUILD."
+            CHANGED+=("old build folder removed from your home folder")
+        else
+            say "The old build folder is kept; you can remove it at any time."
+        fi
+    fi
+}
+
 status_of() { dpkg-query -W -f='${db:Status-Abbrev}' "$PKG" 2>/dev/null; }
 installed_version() {
     dpkg-query -W -f='${db:Status-Abbrev}|${Version}' "$PKG" 2>/dev/null | sed -n 's/^[ih]i *|//p'
@@ -90,7 +160,7 @@ installed_version() {
 # ---------------------------------------------------------------- before any change
 
 if [ "$(id -u)" = 0 ]; then
-    say "Do not run this as root or with sudo. It uses sudo where needed, and the install's records are in your home folder."
+    say "Do not run this as root or with sudo. It uses sudo where needed."
     exit 1
 fi
 if [ ! -t 0 ] || [ ! -r /dev/tty ]; then
@@ -106,7 +176,7 @@ ver=$(installed_version)
 ours=""
 case "$ver" in *+mactolife*) ours="yes" ;; esac
 present=()
-for f in "$SOURCES" "$NMCONF" "$BUILD" "$BUILDLOG" "$INSTLOG" "$RECORD" "$BEFORE"; do
+for f in "$SOURCES" "$NMCONF" "$RECORD" "$BEFORE" "$OLDBEFORE" "$OLDRECORD" "$OLDBUILDLOG" "$OLDINSTLOG" "$OLDBUILD"; do
     [ -e "$f" ] && present+=("$f")
 done
 if [ -z "$ours" ] && [ "${#present[@]}" = 0 ]; then
@@ -120,7 +190,8 @@ fi
 distver=$(apt-cache madison "$PKG" 2>/dev/null | awk -F'|' '$3 ~ / Packages *$/ { gsub(/ /, "", $2); print $2 }' | grep -v 'mactolife' | head -n 1)
 
 say ""
-say "Step by step, this script will:"
+say "This script will:"
+[ -n "$(old_files)" ] && say "  - move the records an earlier release left in your home folder to $STATE, and offer to remove its logs and build folder"
 if [ -n "$ours" ]; then
     if [ -n "$distver" ]; then
         say "  - remove the mactolife driver $ver, or go back to the distribution's driver $distver, as you choose (steps U1 and U2)"
@@ -130,12 +201,10 @@ if [ -n "$ours" ]; then
 fi
 [ -e "$NMCONF" ] && say "  - remove $NMCONF (step U3)"
 [ -e "$SOURCES" ] && say "  - remove $SOURCES (step U4)"
-if [ -e "$BUILD" ] || [ -e "$BUILDLOG" ] || [ -e "$INSTLOG" ]; then
-    say "  - remove the build folder and logs in your home folder (step U5)"
-fi
-[ -f "$RECORD" ] && say "  - show the build packages the install added, and remove them if you choose (steps U6 and U7)"
-[ -f "$BEFORE" ] && say "  - remove the install's records in your home folder (step U7)"
+{ [ -f "$RECORD" ] || [ -f "$OLDRECORD" ]; } && say "  - show the build packages the install added, and remove them if you choose (steps U5 and U6)"
+{ [ -f "$BEFORE" ] || [ -f "$OLDBEFORE" ]; } && say "  - remove the install's records in $STATE (step U6)"
 ask "Start?" || stop "cancelled."
+move_old_files
 
 # ---------------------------------------------------------------- U0
 
@@ -225,21 +294,10 @@ if [ -e "$SOURCES" ]; then
     ok "source line removed"
 fi
 
-# ---------------------------------------------------------------- U5
-
-if [ -e "$BUILD" ] || [ -e "$BUILDLOG" ] || [ -e "$INSTLOG" ]; then
-    step U5 "Remove the build folder and logs"
-    ask "Remove $BUILD and the two logs?" || stop "cancelled."
-    run "rm -rf $BUILD $BUILDLOG $INSTLOG" || stop "could not remove the build folder and logs."
-    CHANGED+=("build folder and logs removed")
-    [ -e "$BUILD" ] || [ -e "$BUILDLOG" ] || [ -e "$INSTLOG" ] && stop "the build folder or logs are still there."
-    ok "build folder and logs removed"
-fi
-
-# ---------------------------------------------------------------- U6 and U7
+# ---------------------------------------------------------------- U5 and U6
 
 if [ -f "$RECORD" ]; then
-    step U6 "The build packages"
+    step U5 "The build packages"
     n=$(wc -l < "$RECORD")
     say "The install added $n packages. You may no longer need them:"
     tr '\n' ' ' < "$RECORD" | fold -s -w 100 | sed 's/^/    /'
@@ -252,7 +310,7 @@ if [ -f "$RECORD" ]; then
     removes=$(printf '%s\n' "$sim" | grep -cE '^(Purg|Remv) ')
     extra=$(printf '%s\n' "$sim" | sed -n 's/^\(Purg\|Remv\) \([^ ]*\).*/\2/p' | sed 's/:.*//' | grep -vxF -f "$RECORD")
 
-    step U7 "Remove the build packages (optional), then the records"
+    step U6 "Remove the build packages (optional), then the records"
     if [ -n "$extra" ]; then
         warn "Removing them would also remove these packages, which the install did not add:"
         printf '%s\n' "$extra" | sed 's/^/    /'
@@ -265,7 +323,7 @@ if [ -f "$RECORD" ]; then
         left=$(dpkg-query -W -f='${db:Status-Abbrev} ${Package}\n' $(cat "$RECORD") 2>/dev/null | grep -c '^ii')
         [ "$left" = 0 ] || stop "$left of the build packages are still installed."
         ok "build packages removed"
-        run "rm $RECORD" || stop "could not remove $RECORD."
+        run "sudo rm $RECORD" || stop "could not remove $RECORD."
         CHANGED+=("$RECORD removed")
     else
         say "Build packages kept. The list stays in $RECORD."
@@ -273,8 +331,12 @@ if [ -f "$RECORD" ]; then
     fi
 fi
 if [ -f "$BEFORE" ]; then
-    run "rm $BEFORE" || stop "could not remove $BEFORE."
+    run "sudo rm $BEFORE" || stop "could not remove $BEFORE."
     CHANGED+=("$BEFORE removed")
+fi
+if [ -d "$STATE" ] && [ -z "$(ls -A "$STATE")" ]; then
+    run "sudo rmdir $STATE" || stop "could not remove $STATE."
+    CHANGED+=("$STATE removed")
 fi
 
 # ---------------------------------------------------------------- done

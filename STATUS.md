@@ -21,8 +21,8 @@ If Secure Boot is active, see the Secure Boot note in [Install](INSTALL.md).
 | Line | Command | Meaning |
 | --- | --- | --- |
 | Release | `. /etc/os-release; echo "$PRETTY_NAME"` | The distribution and release |
-| Source | `apt-cache showsrc broadcom-sta \| grep '^Version:'` | The newest driver source the distribution offers (needs the source line from install step 1). If the mactolife driver is installed and this is newer than the version it was built from, an [upgrade](UPGRADE.md) is due |
-| Original | `sed -n 2p ~/mactolife-broadcom-wl-fixes-before.txt` | The driver package that was installed before the mactolife install, or `no packages found` if there was none |
+| Source | `apt-cache showsrc broadcom-sta \| grep '^Version:'` | The newest driver source the distribution offers (needs the source line from install step 1). If the mactolife driver is installed and this is newer than the version it was built from, the driver needs rebuilding: see [upgrade](UPGRADE.md) |
+| Original | `sed -n 2p /var/lib/mactolife-broadcom-wl-fixes/before.txt` | The driver package that was installed before the mactolife install, or `no packages found` if there was none |
 | Kernel | `uname -r` | The running kernel. If the mactolife driver is installed, it should be one of the kernels it was built for (below) |
 
 ## Networking
@@ -45,19 +45,20 @@ Only when the mactolife driver is installed.
 dpkg-query -W -f='${Package} ${Version} ${db:Status-Abbrev}\n' broadcom-sta-dkms
 apt-mark showhold
 /usr/sbin/dkms status
-cat ~/mactolife-broadcom-wl-fixes-packages.txt
+cat /var/lib/mactolife-broadcom-wl-fixes/packages.txt
 ```
 
 | Line | Meaning |
 | --- | --- |
 | Version | The installed driver, e.g. `broadcom-sta-dkms 6.30.223.271-26+mactolife2` |
+| Patch set | The installed driver's patch set (the number after `+mactolife`), and in brackets the patch set of the release the script came with |
 | Held | `yes` if `dpkg-query` shows `hi` and `apt-mark showhold` lists `broadcom-sta-dkms` (dpkg holds it, and apt sees the hold) |
 | Kernel | The kernels dkms has built the driver for |
 | Added packages | The number of packages the install added; the command in brackets lists them |
 
 New mactolife patch sets are published at
-https://github.com/stormnz/broadcom-wl-fixes; nothing on the computer can
-tell you about them.
+https://github.com/stormnz/broadcom-wl-fixes/releases. Check the patch number
+or download the latest release and run its status script.
 
 ## WiFi device
 
@@ -101,7 +102,10 @@ The fixes have been tested on the BCM4331, BCM4360, BCM4322 and BCM43224.
 
 | Verdict | Reason | When |
 | --- | --- | --- |
-| Already installed | mactolife installed | The mactolife driver is installed |
+| Upgrade available | Patch set N installed; this release has patch set M | The installed patch set is older than this release's |
+| Rebuild needed | Updated driver source | The installed patch set is this release's, and the distribution offers a newer driver source than the one it was built from |
+| Already installed | mactolife patch set N installed | The installed patch set is this release's, and the driver source is current |
+| Already installed | Patch set N installed; this release has patch set M | The installed patch set is newer than this release's |
 | Not a candidate | No Broadcom WiFi device | No Broadcom network controller |
 | Not a candidate | Chip not supported by Broadcom wl | The chip is not in the table above |
 | Potential candidate | Distribution not supported | Not Debian or Ubuntu, or not based on them |

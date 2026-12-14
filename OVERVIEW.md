@@ -23,11 +23,11 @@ check does not match, stop there.
 | What | Where | Removed by the uninstall |
 | --- | --- | --- |
 | A source line for the driver's source package, only if your apt sources do not already include it | `/etc/apt/sources.list.d/mactolife-broadcom-wl-fixes.sources` | Yes |
-| Build packages (compiler, packaging tools, kernel headers) | installed with apt | You choose (uninstall step U7) |
+| Build packages (compiler, packaging tools, kernel headers) | installed with apt | You choose (uninstall step U6) |
 | The rebuilt driver, version `…+mactolife1` | `broadcom-sta-dkms`, held (`dpkg --set-selections`) | Yes: removed, or replaced by the distribution's driver |
 | A NetworkManager setting (optional, install step 6) | `/etc/NetworkManager/conf.d/90-mactolife-broadcom-wl-fixes.conf` | Yes |
-| What was in place before, and what we installed | `~/mactolife-broadcom-wl-fixes-before.txt`, `~/mactolife-broadcom-wl-fixes-packages.txt` | Yes |
-| The build folder and logs | `~/mactolife-broadcom-wl-fixes-build/`, `~/mactolife-broadcom-wl-fixes-build.log`, `~/mactolife-broadcom-wl-fixes-install.log` | Yes |
+| What was in place before, and what we installed | `/var/lib/mactolife-broadcom-wl-fixes/before.txt`, `/var/lib/mactolife-broadcom-wl-fixes/packages.txt` | Yes |
+| The build folder, with its logs; not needed after the install | `build` in the release folder, for example `~/broadcom-wl-fixes-1.2/build/` | No: it goes when you remove the release folder |
 
 Everything of ours is named `mactolife-broadcom-wl-fixes…` or carries
 `+mactolife` in its version, so you can tell it from the distribution's files.

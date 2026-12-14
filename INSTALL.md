@@ -10,12 +10,15 @@ Check the computer with [STATUS.md](STATUS.md) first, and read the [overview](OV
 
 ## Before you start
 
-Download and unpack release v1.1 as the [README](README.md#getting-the-files)
+Download and unpack release v1.2 as the [README](README.md#getting-the-files)
 describes. The commands below expect it in your home folder, as
-`~/broadcom-wl-fixes-1.1`; if you put it elsewhere, change that path.
+`~/broadcom-wl-fixes-1.2`; if you put it elsewhere, change that path.
 
 All commands below are run as your own user, from your home folder unless a
 step says otherwise. Commands that need root use `sudo`.
+
+If an earlier release (v1 or v1.1) left records in your home folder, move them
+first, as [upgrade](UPGRADE.md#files-from-an-earlier-release) describes.
 
 ## Secure Boot
 
@@ -46,11 +49,13 @@ apt list --upgradable 2>/dev/null | tail -n +2 | wc -l
 Check: `0`. If not, run `sudo apt upgrade`, restart if a new kernel was
 installed, and start again.
 
-Record the current installation. The uninstall shows it to you later:
+Record the current installation in `/var/lib/mactolife-broadcom-wl-fixes`. The
+uninstall shows it to you later:
 
 ```
-{ date -R; dpkg-query -W -f='${Package} ${Version} ${db:Status-Abbrev}\n' broadcom-sta-dkms; } > ~/mactolife-broadcom-wl-fixes-before.txt 2>&1
-cat ~/mactolife-broadcom-wl-fixes-before.txt
+sudo mkdir -p /var/lib/mactolife-broadcom-wl-fixes
+{ date -R; dpkg-query -W -f='${Package} ${Version} ${db:Status-Abbrev}\n' broadcom-sta-dkms; } 2>&1 | sudo tee /var/lib/mactolife-broadcom-wl-fixes/before.txt > /dev/null
+cat /var/lib/mactolife-broadcom-wl-fixes/before.txt
 ```
 
 Check: the date, then either `broadcom-sta-dkms <version> ii` (the
@@ -119,13 +124,14 @@ Ubuntu use
 `linux-headers-generic` instead of `linux-headers-amd64`.
 
 ```
+mkdir ~/broadcom-wl-fixes-1.2/build
 since=$(date '+%Y-%m-%d  %H:%M:%S')
-sudo apt-get --no-install-recommends build-dep broadcom-sta 2>&1 | tee ~/mactolife-broadcom-wl-fixes-build.log
-sudo apt-get --no-install-recommends install linux-headers-amd64 2>&1 | tee -a ~/mactolife-broadcom-wl-fixes-build.log
-awk -v since="$since" '/^Start-Date:/ { s = substr($0, 13); f = 0 } /^Commandline: apt-get --no-install-recommends build-dep broadcom-sta$/ && s >= since { p = ""; f = 1; next } f && /^Install: / { p = substr($0, 10) } END { print p }' /var/log/apt/history.log | sed 's/ ([^)]*)//g' | tr ',' '\n' | sed 's/^ *//; s/:.*//' | grep -v -x -e '' -e broadcom-sta-dkms >> ~/mactolife-broadcom-wl-fixes-packages.txt
-awk -v since="$since" '/^Start-Date:/ { s = substr($0, 13); f = 0 } /^Commandline: apt-get --no-install-recommends install linux-headers-/ && s >= since { p = ""; f = 1; next } f && /^Install: / { p = substr($0, 10) } END { print p }' /var/log/apt/history.log | sed 's/ ([^)]*)//g' | tr ',' '\n' | sed 's/^ *//; s/:.*//' | grep -v -x -e '' -e broadcom-sta-dkms >> ~/mactolife-broadcom-wl-fixes-packages.txt
-sort -u -o ~/mactolife-broadcom-wl-fixes-packages.txt ~/mactolife-broadcom-wl-fixes-packages.txt
-wc -l < ~/mactolife-broadcom-wl-fixes-packages.txt
+sudo apt-get --no-install-recommends build-dep broadcom-sta 2>&1 | tee ~/broadcom-wl-fixes-1.2/build/build.log
+sudo apt-get --no-install-recommends install linux-headers-amd64 2>&1 | tee -a ~/broadcom-wl-fixes-1.2/build/build.log
+awk -v since="$since" '/^Start-Date:/ { s = substr($0, 13); f = 0 } /^Commandline: apt-get --no-install-recommends build-dep broadcom-sta$/ && s >= since { p = ""; f = 1; next } f && /^Install: / { p = substr($0, 10) } END { print p }' /var/log/apt/history.log | sed 's/ ([^)]*)//g' | tr ',' '\n' | sed 's/^ *//; s/:.*//' | grep -v -x -e '' -e broadcom-sta-dkms | sudo tee -a /var/lib/mactolife-broadcom-wl-fixes/packages.txt > /dev/null
+awk -v since="$since" '/^Start-Date:/ { s = substr($0, 13); f = 0 } /^Commandline: apt-get --no-install-recommends install linux-headers-/ && s >= since { p = ""; f = 1; next } f && /^Install: / { p = substr($0, 10) } END { print p }' /var/log/apt/history.log | sed 's/ ([^)]*)//g' | tr ',' '\n' | sed 's/^ *//; s/:.*//' | grep -v -x -e '' -e broadcom-sta-dkms | sudo tee -a /var/lib/mactolife-broadcom-wl-fixes/packages.txt > /dev/null
+sudo sort -u -o /var/lib/mactolife-broadcom-wl-fixes/packages.txt /var/lib/mactolife-broadcom-wl-fixes/packages.txt
+wc -l < /var/lib/mactolife-broadcom-wl-fixes/packages.txt
 dpkg-query -W -f='${Package} ${db:Status-Abbrev}\n' linux-headers-$(uname -r)
 ```
 
@@ -139,16 +145,14 @@ Checks:
 
 ## Step 3: Get the source and add the patches
 
-Everything happens in one folder in your home. No `sudo`.
-
 ```
-mkdir ~/mactolife-broadcom-wl-fixes-build && cd ~/mactolife-broadcom-wl-fixes-build
-echo "Patches: $(ls ~/broadcom-wl-fixes-1.1/patches/*.patch | wc -l), without Debian paths: $(grep -L 'amd64/src/' ~/broadcom-wl-fixes-1.1/patches/*.patch | wc -l)"
+cd ~/broadcom-wl-fixes-1.2/build
+echo "Patches: $(ls ~/broadcom-wl-fixes-1.2/patches/*.patch | wc -l), without Debian paths: $(grep -L 'amd64/src/' ~/broadcom-wl-fixes-1.2/patches/*.patch | wc -l)"
 apt-get source --download-only broadcom-sta
 dpkg-source -x broadcom-sta_*.dsc
 cd broadcom-sta-*/
 ls -d amd64/src/wl/sys
-for p in ~/broadcom-wl-fixes-1.1/patches/*.patch; do [ -f "$p" ] || continue; cp "$p" "debian/patches/mactolife-$(basename "$p")"; echo "mactolife-$(basename "$p")" >> debian/patches/series; done
+for p in ~/broadcom-wl-fixes-1.2/patches/*.patch; do [ -f "$p" ] || continue; cp "$p" "debian/patches/mactolife-$(basename "$p")"; echo "mactolife-$(basename "$p")" >> debian/patches/series; done
 tail -n 8 debian/patches/series
 v=$(dpkg-parsechangelog -S Version); d=$(dpkg-parsechangelog -S Distribution)
 { printf 'broadcom-sta (%s+mactolife1) %s; urgency=medium\n\n  * mactolife broadcom-wl-fixes patch set 1: add wlfix1 to wlfix6.\n    https://github.com/stormnz/broadcom-wl-fixes\n\n -- Raine Storm Softworks Limited <broadcom-wl-fixes@storm.nz>  %s\n\n' "$v" "$d" "$(date -R)"; cat debian/changelog; } > debian/changelog.new && mv debian/changelog.new debian/changelog
@@ -192,10 +196,10 @@ installed kernel.
 
 ```
 since=$(date '+%Y-%m-%d  %H:%M:%S')
-sudo apt-get install ./../broadcom-sta-dkms_*+mactolife*_*.deb 2>&1 | tee ~/mactolife-broadcom-wl-fixes-install.log
-awk -v since="$since" '/^Start-Date:/ { s = substr($0, 13); f = 0 } /^Commandline: apt-get install .*broadcom-sta-dkms_/ && s >= since { p = ""; f = 1; next } f && /^Install: / { p = substr($0, 10) } END { print p }' /var/log/apt/history.log | sed 's/ ([^)]*)//g' | tr ',' '\n' | sed 's/^ *//; s/:.*//' | grep -v -x -e '' -e broadcom-sta-dkms >> ~/mactolife-broadcom-wl-fixes-packages.txt
-sort -u -o ~/mactolife-broadcom-wl-fixes-packages.txt ~/mactolife-broadcom-wl-fixes-packages.txt
-wc -l < ~/mactolife-broadcom-wl-fixes-packages.txt
+sudo apt-get install ./../broadcom-sta-dkms_*+mactolife*_*.deb 2>&1 | tee ~/broadcom-wl-fixes-1.2/build/install.log
+awk -v since="$since" '/^Start-Date:/ { s = substr($0, 13); f = 0 } /^Commandline: apt-get install .*broadcom-sta-dkms_/ && s >= since { p = ""; f = 1; next } f && /^Install: / { p = substr($0, 10) } END { print p }' /var/log/apt/history.log | sed 's/ ([^)]*)//g' | tr ',' '\n' | sed 's/^ *//; s/:.*//' | grep -v -x -e '' -e broadcom-sta-dkms | sudo tee -a /var/lib/mactolife-broadcom-wl-fixes/packages.txt > /dev/null
+sudo sort -u -o /var/lib/mactolife-broadcom-wl-fixes/packages.txt /var/lib/mactolife-broadcom-wl-fixes/packages.txt
+wc -l < /var/lib/mactolife-broadcom-wl-fixes/packages.txt
 sleep 5
 echo 'broadcom-sta-dkms hold' | sudo dpkg --set-selections
 apt-mark showhold
@@ -241,7 +245,8 @@ sudo NetworkManager --print-config | grep -B1 -A2 'match-device=driver:wl'
 Check: the output shows the `[connection-mactolife-broadcom-wl-fixes]` section
 with both settings.
 
-The build folder and logs are kept for upgrades. The uninstall removes them.
+The build folder, `~/broadcom-wl-fixes-1.2/build`, is not needed any more:
+it can be left, or removed.
 
 Restart the computer (`sudo systemctl reboot`) to load the patched driver.
 

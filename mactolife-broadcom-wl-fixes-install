@@ -16,18 +16,25 @@
 
 set -o pipefail
 
-VERSION="1.1"
+VERSION="1.2"
 PROJECT="mactolife-broadcom-wl-fixes"
 PATCHSET="1"
 PKG="broadcom-sta-dkms"
 SOURCES="/etc/apt/sources.list.d/$PROJECT.sources"
 NMCONF="/etc/NetworkManager/conf.d/90-$PROJECT.conf"
-BEFORE="$HOME/$PROJECT-before.txt"
-RECORD="$HOME/$PROJECT-packages.txt"
-BUILD="$HOME/$PROJECT-build"
-BUILDLOG="$HOME/$PROJECT-build.log"
-INSTLOG="$HOME/$PROJECT-install.log"
+STATE="/var/lib/$PROJECT"
+BEFORE="$STATE/before.txt"
+RECORD="$STATE/packages.txt"
 HERE=$(cd "$(dirname "$0")" && pwd)
+BUILD="$HERE/build"
+BUILDLOG="$BUILD/build.log"
+INSTLOG="$BUILD/install.log"
+# Where releases v1 and v1.1 kept these files
+OLDBEFORE="$HOME/$PROJECT-before.txt"
+OLDRECORD="$HOME/$PROJECT-packages.txt"
+OLDBUILDLOG="$HOME/$PROJECT-build.log"
+OLDINSTLOG="$HOME/$PROJECT-install.log"
+OLDBUILD="$HOME/$PROJECT-build"
 PATCHES="$HERE/patches"
 STEP="the start"
 CHANGED=()
@@ -47,13 +54,14 @@ step() { STEP="step $1"; printf '\n%s== Step %s: %s ==%s\n' "$G" "$1" "$2" "$OFF
 warn() { printf '%s%s%s\n' "$RED" "$*" "$OFF"; }   # something unexpected: bold red
 cmd()  { printf '%s$ %s%s\n' "$B" "$1" "$OFF"; }   # show a command, in bold
 run()  { cmd "$1"; bash -c "$1"; }
+q()    { printf '%q' "$1"; }   # quote a path for a command line
 ok()   { printf 'Check: %s: OK\n' "$1"; }
 
 # Append to $RECORD the packages that apt's history log shows the last apt-get run
 # matching $1, started at or after $SINCE, newly installed ("Install:" line; upgrades
 # and $PKG not recorded). apt logs no entry for a run that changes nothing.
 record_new() {
-    run "awk -v since='$SINCE' '/^Start-Date:/ { s = substr(\$0, 13); f = 0 } /^Commandline: apt-get $1/ && s >= since { p = \"\"; f = 1; next } f && /^Install: / { p = substr(\$0, 10) } END { print p }' /var/log/apt/history.log | sed 's/ ([^)]*)//g' | tr ',' '\\n' | sed 's/^ *//; s/:.*//' | grep -v -x -e '' -e $PKG >> $RECORD"
+    run "awk -v since='$SINCE' '/^Start-Date:/ { s = substr(\$0, 13); f = 0 } /^Commandline: apt-get $1/ && s >= since { p = \"\"; f = 1; next } f && /^Install: / { p = substr(\$0, 10) } END { print p }' /var/log/apt/history.log | sed 's/ ([^)]*)//g' | tr ',' '\\n' | sed 's/^ *//; s/:.*//' | grep -v -x -e '' -e $PKG | sudo tee -a $RECORD > /dev/null"
 }
 
 stop() {
@@ -77,6 +85,71 @@ ask_no() {   # $1 question. Enter means no: for something unexpected
     local a
     read -r -p "$1 [y/N] " a < /dev/tty
     case "$a" in y|Y|yes|YES|Yes) return 0 ;; *) return 1 ;; esac
+}
+
+make_state() {   # create $STATE for the records, if it is not there yet
+    [ -d "$STATE" ] && return 0
+    run "sudo mkdir $STATE" || stop "could not create $STATE."
+    CHANGED+=("$STATE (folder for the records)")
+}
+
+old_files() {   # what releases v1 and v1.1 left in the home folder
+    local f
+    for f in "$OLDBEFORE" "$OLDRECORD" "$OLDBUILDLOG" "$OLDINSTLOG" "$OLDBUILD"; do
+        [ -e "$f" ] && echo "$f"
+    done
+}
+
+move_old_files() {   # move the records of releases v1 and v1.1 to $STATE, and offer to remove their logs and build folder
+    [ -n "$(old_files)" ] || return 0
+    STEP="the clean-up"
+    printf '\n%s== %s ==%s\n' "$G" "Clean up files from an earlier release" "$OFF"
+    say "Releases v1 and v1.1 left these in your home folder:"
+    old_files | sed 's/^/  - /'
+    say "This release keeps its records in $STATE, and its logs in the build folder inside the release folder."
+    if [ -e "$OLDBEFORE" ] || [ -e "$OLDRECORD" ]; then
+        [ -e "$OLDBEFORE" ] && run "cat $(q "$OLDBEFORE")"
+        [ -e "$OLDRECORD" ] && say "$OLDRECORD lists $(grep -c . "$OLDRECORD") build packages."
+        if [ -e "$OLDBEFORE" ] && [ -e "$BEFORE" ] && ! cmp -s "$OLDBEFORE" "$BEFORE"; then
+            run "cat $BEFORE"
+            stop "$OLDBEFORE and $BEFORE differ. Keep the one that shows what was in place before the first install, remove the other, then run this again."
+        fi
+        ask "Move the records to $STATE?" || stop "this release needs the records in $STATE."
+        make_state
+        if [ -e "$OLDBEFORE" ]; then
+            [ -e "$BEFORE" ] || run "sudo cp $(q "$OLDBEFORE") $BEFORE" || stop "could not copy $OLDBEFORE."
+            cmp -s "$OLDBEFORE" "$BEFORE" || stop "$BEFORE does not match $OLDBEFORE; $OLDBEFORE is kept."
+            run "rm $(q "$OLDBEFORE")" || stop "could not remove $OLDBEFORE."
+            CHANGED+=("$OLDBEFORE moved to $BEFORE")
+        fi
+        if [ -e "$OLDRECORD" ]; then
+            if [ -e "$RECORD" ]; then
+                run "sort -u $(q "$OLDRECORD") $RECORD | sudo tee $RECORD.new > /dev/null && sudo mv $RECORD.new $RECORD" || stop "could not add $OLDRECORD to $RECORD."
+            else
+                run "sudo cp $(q "$OLDRECORD") $RECORD" || stop "could not copy $OLDRECORD."
+            fi
+            [ -z "$(grep -vxF -f "$RECORD" "$OLDRECORD")" ] || stop "$RECORD does not hold every package in $OLDRECORD; $OLDRECORD is kept."
+            run "rm $(q "$OLDRECORD")" || stop "could not remove $OLDRECORD."
+            CHANGED+=("$OLDRECORD moved to $RECORD")
+        fi
+        ok "records in $STATE"
+    fi
+    if [ -e "$OLDBUILDLOG" ] || [ -e "$OLDINSTLOG" ]; then
+        if ask "Remove the old logs?"; then
+            run "rm -f $(q "$OLDBUILDLOG") $(q "$OLDINSTLOG")" || stop "could not remove the old logs."
+            CHANGED+=("old logs removed from your home folder")
+        else
+            say "The old logs are kept; you can remove them at any time."
+        fi
+    fi
+    if [ -e "$OLDBUILD" ]; then
+        if ask "Remove the old build folder?"; then
+            run "rm -rf $(q "$OLDBUILD")" || stop "could not remove $OLDBUILD."
+            CHANGED+=("old build folder removed from your home folder")
+        else
+            say "The old build folder is kept; you can remove it at any time."
+        fi
+    fi
 }
 
 installed_version() {
@@ -111,7 +184,7 @@ newest_source() {
 # ---------------------------------------------------------------- before any change
 
 if [ "$(id -u)" = 0 ]; then
-    say "Do not run this as root or with sudo. It uses sudo where needed and keeps its records in your home folder."
+    say "Do not run this as root or with sudo. It uses sudo where needed, and builds the driver in the folder it came in."
     exit 1
 fi
 if [ ! -t 0 ] || [ ! -r /dev/tty ]; then
@@ -140,15 +213,17 @@ case "$(installed_version)" in
 esac
 
 say ""
-say "Step by step, this script will:"
+say "This script will:"
+[ -n "$(old_files)" ] && say "  - move the records an earlier release left in your home folder to $STATE, and offer to remove its logs and build folder"
 say "  - record what is installed now in $BEFORE (step 0)"
 say "  - add the driver's source line, $SOURCES, if apt does not already have the driver's source (step 1)"
 say "  - install the build packages and kernel headers with apt, recorded in $RECORD (step 2)"
-say "  - build the driver in $BUILD, with logs $BUILDLOG and $INSTLOG (steps 2 to 5)"
+say "  - build the driver in $BUILD, with its logs in the same folder (steps 2 to 5)"
 say "  - install the rebuilt $PKG with apt and hold it (step 5)"
 say "  - optionally add $NMCONF (step 6)"
 say "UNINSTALL.md describes how to undo all of these."
 ask "Start?" || stop "cancelled."
+move_old_files
 say ""
 say "Patch folder: $PATCHES"
 [ -d "$PATCHES" ] || stop "$PATCHES not found. Run this script from the folder it came in."
@@ -174,7 +249,8 @@ fi
 if [ -f "$BEFORE" ]; then
     say "$BEFORE exists from an earlier run; keeping it:"
 else
-    run "{ date -R; dpkg-query -W -f='\${Package} \${Version} \${db:Status-Abbrev}\\n' $PKG; } > $BEFORE 2>&1"
+    make_state
+    run "{ date -R; dpkg-query -W -f='\${Package} \${Version} \${db:Status-Abbrev}\\n' $PKG; } 2>&1 | sudo tee $BEFORE > /dev/null"
     CHANGED+=("$BEFORE (what was in place before)")
 fi
 run "cat $BEFORE"
@@ -217,13 +293,19 @@ fi
 step 2 "Install the build packages and kernel headers, and record them"
 say "apt shows what it will install, and prompts if anything else is needed."
 ask "Continue?" || stop "cancelled."
-CHANGED+=("$BUILDLOG (log)")
+if [ -e "$BUILD" ]; then
+    warn "$BUILD exists from an earlier run."
+    ask_no "Remove it and start again?" || stop "$BUILD is in the way."
+    run "rm -rf $(q "$BUILD")" || stop "could not remove $BUILD."
+fi
+run "mkdir $(q "$BUILD")" || stop "could not create $BUILD."
+CHANGED+=("$BUILD (build folder, with its logs)")
 SINCE=$(date '+%Y-%m-%d  %H:%M:%S')   # apt's history log uses this format
-run "sudo apt-get --no-install-recommends build-dep broadcom-sta 2>&1 | tee $BUILDLOG" || stop "build packages not installed: apt failed or was cancelled."
-run "sudo apt-get --no-install-recommends install $headers 2>&1 | tee -a $BUILDLOG" || stop "kernel headers not installed: apt failed or was cancelled."
+run "sudo apt-get --no-install-recommends build-dep broadcom-sta 2>&1 | tee $(q "$BUILDLOG")" || stop "build packages not installed: apt failed or was cancelled."
+run "sudo apt-get --no-install-recommends install $headers 2>&1 | tee -a $(q "$BUILDLOG")" || stop "kernel headers not installed: apt failed or was cancelled."
 record_new "--no-install-recommends build-dep broadcom-sta\$"
 record_new "--no-install-recommends install linux-headers-"
-run "sort -u -o $RECORD $RECORD"
+run "sudo sort -u -o $RECORD $RECORD"
 CHANGED+=("build packages, recorded in $RECORD")
 say "Recorded: $(wc -l < "$RECORD") packages"
 kernel=$(uname -r)
@@ -235,28 +317,21 @@ esac
 # ---------------------------------------------------------------- step 3
 
 step 3 "Get the source and add the patches"
-if [ -e "$BUILD" ]; then
-    warn "$BUILD exists from an earlier run."
-    ask_no "Remove it and start again?" || stop "$BUILD is in the way."
-    run "rm -rf $BUILD" || stop "could not remove $BUILD."
-fi
-run "mkdir $BUILD" || stop "could not create $BUILD."
-CHANGED+=("$BUILD (build folder)")
-cmd "cd $BUILD"
+cmd "cd $(q "$BUILD")"
 cd "$BUILD" || stop "could not enter $BUILD."
 run "apt-get source --download-only broadcom-sta" || stop "could not download the source."
-run "dpkg-source -x broadcom-sta_*.dsc >> $BUILDLOG 2>&1" || { tail -n 20 "$BUILDLOG"; stop "could not unpack the source (the end of $BUILDLOG is shown above)."; }
+run "dpkg-source -x broadcom-sta_*.dsc >> $(q "$BUILDLOG") 2>&1" || { tail -n 20 "$BUILDLOG"; stop "could not unpack the source (the end of $BUILDLOG is shown above)."; }
 say "Output in $BUILDLOG."
 if grep -q 'cannot verify inline signature' "$BUILDLOG"; then
     say "The .dsc signature could not be checked because the Debian developer keyrings are not installed. This is expected: apt has already verified the files."
 fi
 srcdir=$(ls -d "$BUILD"/broadcom-sta-*/ 2>/dev/null | head -n 1)
 [ -n "$srcdir" ] || stop "the unpacked source folder is missing."
-cmd "cd $srcdir"
+cmd "cd $(q "$srcdir")"
 cd "$srcdir" || stop "could not enter $srcdir."
 [ -d amd64/src/wl/sys ] || stop "amd64/src/wl/sys is missing from the source."
 ok "amd64/src/wl/sys present"
-run "for p in \"$PATCHES\"/*.patch; do cp \"\$p\" \"debian/patches/mactolife-\$(basename \"\$p\")\"; echo \"mactolife-\$(basename \"\$p\")\" >> debian/patches/series; done" || stop "could not add the patches."
+run "for p in $(q "$PATCHES")/*.patch; do cp \"\$p\" \"debian/patches/mactolife-\$(basename \"\$p\")\"; echo \"mactolife-\$(basename \"\$p\")\" >> debian/patches/series; done" || stop "could not add the patches."
 run "tail -n 6 debian/patches/series"
 [ "$(tail -n 6 debian/patches/series | grep -c '^mactolife-')" = 6 ] || stop "the series does not end with the six mactolife patches."
 ok "series ends with the six mactolife patches"
@@ -270,7 +345,7 @@ ok "version $newver"
 # ---------------------------------------------------------------- step 4
 
 step 4 "Build the package and check the fixes are in it"
-run "dpkg-buildpackage -b -us -uc >> $BUILDLOG 2>&1" || { tail -n 20 "$BUILDLOG"; stop "the build failed (the end of $BUILDLOG is shown above)."; }
+run "dpkg-buildpackage -b -us -uc >> $(q "$BUILDLOG") 2>&1" || { tail -n 20 "$BUILDLOG"; stop "the build failed (the end of $BUILDLOG is shown above)."; }
 say "Output in $BUILDLOG."
 [ "$(grep -c 'applying mactolife-' "$BUILDLOG")" -ge 6 ] || stop "the build did not apply the six mactolife patches."
 ok "the build applied the six mactolife patches"
@@ -288,12 +363,11 @@ step 5 "Install the rebuilt driver, record what it added, and hold it"
 say "apt shows what it will install, and prompts if anything else is needed, such as recommended packages. dkms then builds the driver for each installed kernel."
 ask "Continue?" || stop "cancelled."
 cd "$HOME" || stop "could not return to $HOME."
-CHANGED+=("$INSTLOG (log)")
 SINCE=$(date '+%Y-%m-%d  %H:%M:%S')   # apt's history log uses this format
-run "sudo apt-get install $deb 2>&1 | tee $INSTLOG" || stop "driver not installed: apt failed or was cancelled."
+run "sudo apt-get install $(q "$deb") 2>&1 | tee $(q "$INSTLOG")" || stop "driver not installed: apt failed or was cancelled."
 CHANGED+=("$PKG $newver installed")
 record_new "install .*broadcom-sta-dkms_"
-run "sort -u -o $RECORD $RECORD"
+run "sudo sort -u -o $RECORD $RECORD"
 say "Recorded: $(wc -l < "$RECORD") packages"
 wait_for_apt_cache
 run "echo '$PKG hold' | sudo dpkg --set-selections" || stop "could not hold $PKG."
@@ -351,7 +425,7 @@ fi
 say ""
 say "Done. Changed:"
 for c in "${CHANGED[@]}"; do say "  - $c"; done
-say "The build folder and logs are kept for upgrades. The uninstall removes them."
+say "The build folder, $BUILD, is not needed any more: it can be left, or removed."
 broadcom=0
 for d in /sys/bus/pci/devices/*; do
     [ "$(cat "$d/vendor" 2>/dev/null)" = "0x14e4" ] || continue

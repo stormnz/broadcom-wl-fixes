@@ -8,12 +8,16 @@ hand.
 
 This removes the patched driver and everything of ours. It does not put the
 system back exactly as it was: the build packages are listed for you to remove
-if you no longer need them (step U7).
+if you no longer need them (step U6).
+
+If the install was from release v1 or v1.1, its records are in your home folder:
+move them first, as described in
+[upgrade](UPGRADE.md#files-from-an-earlier-release).
 
 ## U0: See what is in place, and what was in place before
 
 ```
-cat ~/mactolife-broadcom-wl-fixes-before.txt
+cat /var/lib/mactolife-broadcom-wl-fixes/before.txt
 dpkg-query -W -f='${Package} ${Version} ${db:Status-Abbrev}\n' broadcom-sta-dkms
 apt-cache policy broadcom-sta-dkms
 ```
@@ -94,47 +98,42 @@ sudo apt update
 Check: `apt update` shows no errors. If `ls` reported `No such file or
 directory`, there is nothing to remove: go on to U5.
 
-## U5: Remove the build folder and logs
-
-```
-rm -rf ~/mactolife-broadcom-wl-fixes-build ~/mactolife-broadcom-wl-fixes-build.log ~/mactolife-broadcom-wl-fixes-install.log
-```
-
-## U6: The build packages
+## U5: The build packages
 
 The install recorded the packages it added. You may no longer need them. This
 lists them and simulates removing them; nothing is removed:
 
 ```
-echo "The install added $(wc -l < ~/mactolife-broadcom-wl-fixes-packages.txt) packages:"; tr '\n' ' ' < ~/mactolife-broadcom-wl-fixes-packages.txt; echo
-sudo apt-get -s purge $(cat ~/mactolife-broadcom-wl-fixes-packages.txt) | grep -E '^(Purg|Remv) '
+echo "The install added $(wc -l < /var/lib/mactolife-broadcom-wl-fixes/packages.txt) packages:"; tr '\n' ' ' < /var/lib/mactolife-broadcom-wl-fixes/packages.txt; echo
+sudo apt-get -s purge $(cat /var/lib/mactolife-broadcom-wl-fixes/packages.txt) | grep -E '^(Purg|Remv) '
 ```
 
 Check: apt would remove the packages in the record, and nothing else.
 
 If it would also remove other packages, something on your system now depends
 on them: for example, if you went back to the distribution's driver in U2 and
-our install had brought `dkms`, that driver needs it. Then do not run U7 as
+our install had brought `dkms`, that driver needs it. Then do not run U6 as
 written. Keep the record file and remove the packages you no longer need
 yourself.
 
-## U7: Remove the build packages (optional), then the records
+## U6: Remove the build packages (optional), then the records
 
 ```
-sudo apt-get purge $(cat ~/mactolife-broadcom-wl-fixes-packages.txt)
-rm ~/mactolife-broadcom-wl-fixes-packages.txt ~/mactolife-broadcom-wl-fixes-before.txt
-ls ~/mactolife-broadcom-wl-fixes-* 2>&1
+sudo apt-get purge $(cat /var/lib/mactolife-broadcom-wl-fixes/packages.txt)
+sudo rm /var/lib/mactolife-broadcom-wl-fixes/packages.txt /var/lib/mactolife-broadcom-wl-fixes/before.txt
+sudo rmdir /var/lib/mactolife-broadcom-wl-fixes
+ls /var/lib/mactolife-broadcom-wl-fixes 2>&1
 ```
 
 Checks: apt removes the number of packages in the record; the last command
 reports `No such file or directory`.
 
 If you keep the build packages, keep the list in
-`~/mactolife-broadcom-wl-fixes-packages.txt` for removing them later, and remove
+`/var/lib/mactolife-broadcom-wl-fixes/packages.txt` for removing them later, and remove
 only the other record:
 
 ```
-rm ~/mactolife-broadcom-wl-fixes-before.txt
+sudo rm /var/lib/mactolife-broadcom-wl-fixes/before.txt
 ```
 
 Restart the computer (`sudo systemctl reboot`) to finish the change of driver.
