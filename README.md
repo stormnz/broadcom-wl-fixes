@@ -9,6 +9,8 @@ distribution's own tools, and installed with the version `…+mactolife1` so it
 can be told apart from the distribution's. Uninstalling puts the
 distribution's driver back.
 
+The story of how the faults were found, with diagrams and test results, is told in [Giving Intel Macs a second life: fixing Broadcom WiFi on Debian](https://medium.com/@RaineStormSoftworks/giving-intel-macs-a-second-life-fixing-broadcom-wifi-on-debian-5defab33e25f) on Medium.
+
 ## The problems and the fixes
 
 | Fix | Problem | What the fix does |
